@@ -1,15 +1,94 @@
-import { Suspense, useMemo } from 'react';
-import { Canvas } from '@react-three/fiber';
+import { Suspense, useEffect, useMemo } from 'react';
+import * as THREE from 'three';
+import { Canvas, useFrame } from '@react-three/fiber';
 import { OrbitControls } from '@react-three/drei';
 import { useStickerStore } from '../store/useStickerStore';
 import { ClayModelStage } from './ClayModelStage';
 import { DockDragClothPreview, FloatingStickerMesh } from './FloatingStickerMesh';
 import { DragController } from './DragController';
-import { SelectionOutlinePass } from './SelectionOutlinePass';
+import { getSunlightGoboTexture } from './goboTexture';
 
 /**
- * Pure white (#FFFFFF) interactive 3D studio stage with ZERO floor or background shadows.
- * Soft sculptural studio lighting showcases the stoneware clay model and crisp vinyl stickers.
+ * Subtle architectural slight-gray (#E8E8E5) studio backdrop with whisper-soft
+ * dappled afternoon sunlight gobo glow floating across the studio air (zero floor shadow).
+ */
+function StudioBackdrop() {
+  const goboMap = useMemo(() => getSunlightGoboTexture(), []);
+
+  const material = useMemo(() => {
+    return new THREE.ShaderMaterial({
+      depthTest: false,
+      depthWrite: false,
+      uniforms: {
+        uGoboMap: { value: goboMap },
+        uGoboEnabled: { value: 1.0 },
+        uTime: { value: 0 },
+      },
+      vertexShader: /* glsl */ `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = vec4(position.xy, 0.9999, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform sampler2D uGoboMap;
+        uniform float uGoboEnabled;
+        uniform float uTime;
+
+        varying vec2 vUv;
+
+        void main() {
+          // Slight architectural gallery gray (#E7E7E4 -> softly lighter center)
+          vec3 baseGray = vec3(0.878, 0.878, 0.868);
+          float centerLift = 1.0 - smoothstep(0.0, 0.92, length((vUv - vec2(0.5, 0.52)) * vec2(1.15, 1.0)));
+          vec3 col = mix(baseGray, vec3(0.916, 0.914, 0.905), centerLift * 0.55);
+
+          // Soft dappled afternoon sunlight gobo drifting gently across the slight-gray gallery wall
+          vec2 gUv = vUv * vec2(0.92, 0.86) + vec2(0.04, 0.05);
+          gUv.x += sin(uTime * 0.38) * 0.016;
+          gUv.y += cos(uTime * 0.30) * 0.012;
+          float gobo = texture2D(uGoboMap, gUv).r;
+
+          float sunWash = smoothstep(0.02, 0.95, (1.0 - vUv.x) * 0.45 + vUv.y * 0.65);
+          vec3 warmSun = vec3(0.980, 0.962, 0.925);
+          vec3 coolAir = vec3(0.825, 0.832, 0.842);
+          vec3 goboCol = mix(coolAir, warmSun, gobo);
+
+          col = mix(col, goboCol, uGoboEnabled * (0.24 + 0.18 * sunWash));
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `,
+    });
+  }, [goboMap]);
+
+  useEffect(() => {
+    return () => {
+      material.dispose();
+    };
+  }, [material]);
+
+  useFrame((state, delta) => {
+    const enabled = useStickerStore.getState().sunlightGobo ? 1.0 : 0.0;
+    material.uniforms.uTime.value = state.clock.elapsedTime;
+    material.uniforms.uGoboEnabled.value = THREE.MathUtils.damp(
+      material.uniforms.uGoboEnabled.value,
+      enabled,
+      6,
+      delta,
+    );
+  });
+
+  return (
+    <mesh frustumCulled={false} renderOrder={-100} material={material}>
+      <planeGeometry args={[2, 2]} />
+    </mesh>
+  );
+}
+
+/**
+ * Interactive 3D studio stage on a slight-gray gallery backdrop with dappled sunlight gobos,
+ * zero floor/background shadows, and sticker-only selection (3D model is never selected).
  */
 export function SceneCanvas() {
   const activeModel = useStickerStore((s) => s.activeModel);
@@ -23,19 +102,16 @@ export function SceneCanvas() {
     [placedStickers],
   );
 
-  const assetMap = useMemo(
-    () => new Map(catalog.map((a) => [a.id, a])),
-    [catalog],
-  );
+  const assetMap = useMemo(() => new Map(catalog.map((a) => [a.id, a])), [catalog]);
 
   const isDragging = dragSession !== null && dragSession.hasMoved;
 
   return (
-    <div className="fixed inset-0 h-full w-full bg-white">
+    <div className="fixed inset-0 h-full w-full bg-[#e8e8e5]">
       <Canvas
         shadows={false}
         dpr={[1, 2]}
-        camera={{ position: [0, 0.35, 4.75], fov: 36, near: 0.1, far: 50 }}
+        camera={{ position: [0, 0.32, 4.75], fov: 36, near: 0.1, far: 50 }}
         gl={{
           antialias: true,
           alpha: false,
@@ -45,31 +121,12 @@ export function SceneCanvas() {
           selectSticker(null);
         }}
       >
-        {/* Pure crisp white studio backdrop — zero floor, zero cast shadows */}
-        <color attach="background" args={['#ffffff']} />
+        <color attach="background" args={['#e8e8e5']} />
 
-        {/* Soft sculptural three-point + hemisphere studio lighting */}
-        <hemisphereLight args={['#ffffff', '#e4dfd8', 1.15]} />
-        <directionalLight
-          position={[-3.4, 4.4, 4.2]}
-          intensity={1.45}
-          color="#fffcf7"
-          castShadow={false}
-        />
-        <directionalLight
-          position={[4.4, 1.4, 2.8]}
-          intensity={0.58}
-          color="#f2f6ff"
-          castShadow={false}
-        />
-        <directionalLight
-          position={[0.6, 3.2, -4.6]}
-          intensity={0.68}
-          color="#ffffff"
-          castShadow={false}
-        />
+        {/* Subtle gray studio wall catching whispered sunlight gobos */}
+        <StudioBackdrop />
 
-        {/* Hero 3D clay model + stuck surface-conforming stickers */}
+        {/* Hero 3D ultra-smooth cat (White Clay or Aura Glass) + stuck decals */}
         <Suspense fallback={null}>
           <ClayModelStage modelUrl={activeModel.url} />
         </Suspense>
@@ -87,16 +144,13 @@ export function SceneCanvas() {
           );
         })}
 
-        {/* Live floating cloth preview when dragging a new sticker straight out of the dock */}
+        {/* Live floating cloth preview while dragging a new sticker from the dock */}
         <DockDragClothPreview />
 
-        {/* Unified 3D drag + magnetic snap + 60fps DeletePill screen projector */}
+        {/* Collision-free 3D drag + magnetic tacky catch + DeletePill screen projector */}
         <DragController />
 
-        {/* Outline-only fading glow + marching dotted contour for the 3D model */}
-        <SelectionOutlinePass />
-
-        {/* OrbitControls automatically locked while dragging a sticker so gestures never fight */}
+        {/* OrbitControls locked during sticker drag so orbiting never fights sticking */}
         <OrbitControls
           makeDefault
           enabled={!isDragging}

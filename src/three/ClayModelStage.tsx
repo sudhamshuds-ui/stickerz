@@ -3,21 +3,21 @@ import * as THREE from 'three';
 import { useFrame } from '@react-three/fiber';
 import { useGLTF } from '@react-three/drei';
 import { useStickerStore } from '../store/useStickerStore';
-import { getSharedClayMaterial } from './clayMaterial';
+import { createAuraGlassMaterial, createWhiteClayMaterial } from './catMaterials';
 import { sceneRegistry } from './sceneRegistry';
 import { SnapPreviewDecal, StuckStickerDecal } from './StuckStickerDecal';
 
-const IDLE_SPIN_SPEED = 0.24; // Calm meditative studio turntable speed (rad/s)
+const IDLE_SPIN_SPEED = 0.22; // Calm meditative studio turntable speed (rad/s)
 
 interface ClayModelStageProps {
   modelUrl: string;
 }
 
 /**
- * Hero 3D model stage. Loads the Blender clay cat (or any future user-uploaded GLB),
- * applies the shared procedural stoneware ClayMaterial, rotates calmly in white space,
- * smoothly pauses rotation when a sticker approaches or is selected on the model,
- * and hosts all surface-conforming DecalGeometry stickers as children.
+ * Hero 3D model stage. Loads the ultra-smooth Blender cat (or future uploaded GLB),
+ * renders either Ultra-Smooth White Clay OR Frosted Aura Glass subsurface material
+ * synchronized with dappled sunlight gobos, rotates calmly, slows smoothly to zero
+ * when a sticker approaches, and NEVER highlights/selects itself (stickers only!).
  */
 export function ClayModelStage({ modelUrl }: ClayModelStageProps) {
   const groupRef = useRef<THREE.Group>(null);
@@ -28,9 +28,9 @@ export function ClayModelStage({ modelUrl }: ClayModelStageProps) {
   const placedStickers = useStickerStore((s) => s.placedStickers);
   const catalog = useStickerStore((s) => s.catalog);
   const dragSession = useStickerStore((s) => s.dragSession);
+  const catMaterialMode = useStickerStore((s) => s.catMaterialMode);
+  const selectSticker = useStickerStore((s) => s.selectSticker);
 
-  // Extract & normalize primary geometry so ANY loaded GLB (default cat OR future upload)
-  // is centered at origin with a consistent ~2.0-unit height and smooth normals.
   const normalizedGeometry = useMemo(() => {
     let sourceGeo: THREE.BufferGeometry | null = null;
     gltf.scene.traverse((child) => {
@@ -43,7 +43,7 @@ export function ClayModelStage({ modelUrl }: ClayModelStageProps) {
     });
 
     if (!sourceGeo) {
-      return new THREE.SphereGeometry(1, 48, 36);
+      return new THREE.SphereGeometry(1, 64, 48);
     }
 
     const geo: THREE.BufferGeometry = sourceGeo;
@@ -75,7 +75,18 @@ export function ClayModelStage({ modelUrl }: ClayModelStageProps) {
     };
   }, [normalizedGeometry]);
 
-  const clayMaterial = useMemo(() => getSharedClayMaterial(), []);
+  const whiteClayMaterial = useMemo(() => createWhiteClayMaterial(), []);
+  const auraGlassMaterial = useMemo(() => createAuraGlassMaterial(), []);
+
+  useEffect(() => {
+    return () => {
+      whiteClayMaterial.dispose();
+      auraGlassMaterial.dispose();
+    };
+  }, [whiteClayMaterial, auraGlassMaterial]);
+
+  const activeMaterial =
+    catMaterialMode === 'glass' ? auraGlassMaterial : whiteClayMaterial;
 
   useEffect(() => {
     sceneRegistry.modelGroup = groupRef.current;
@@ -90,21 +101,38 @@ export function ClayModelStage({ modelUrl }: ClayModelStageProps) {
     };
   }, [normalizedGeometry, modelMesh]);
 
-  // Calm idle turntable rotation that smoothly eases to zero when a sticker comes near!
+  // Calm turntable rotation + live sunlight gobo uniform animation
   useFrame((state, delta) => {
     const group = groupRef.current;
     if (!group) return;
 
     const store = useStickerStore.getState();
+    const t = state.clock.elapsedTime;
+    const goboVal = store.sunlightGobo ? 1.0 : 0.0;
+
+    whiteClayMaterial.uniforms.uTime.value = t;
+    whiteClayMaterial.uniforms.uGoboEnabled.value = THREE.MathUtils.damp(
+      whiteClayMaterial.uniforms.uGoboEnabled.value,
+      goboVal,
+      7,
+      delta,
+    );
+    auraGlassMaterial.uniforms.uTime.value = t;
+    auraGlassMaterial.uniforms.uGoboEnabled.value = THREE.MathUtils.damp(
+      auraGlassMaterial.uniforms.uGoboEnabled.value,
+      goboVal,
+      7,
+      delta,
+    );
+
     const drag = store.dragSession;
     const selected = store.selectedStickerId
       ? store.placedStickers.find((s) => s.id === store.selectedStickerId)
       : null;
 
-    // Pause smoothly when dragging a sticker near/onto the model OR inspecting a stuck sticker
     let targetSpeed = IDLE_SPIN_SPEED;
     if (drag) {
-      if (drag.snapPreview || drag.proximity > 0.15) {
+      if (drag.snapPreview || drag.proximity > 0.12) {
         targetSpeed = IDLE_SPIN_SPEED * Math.max(0, 1 - drag.proximity * 1.45);
       }
     } else if (selected && selected.mode === 'stuck') {
@@ -120,9 +148,8 @@ export function ClayModelStage({ modelUrl }: ClayModelStageProps) {
     );
 
     group.rotation.y += spinSpeedRef.current * delta;
-    // Ultra-subtle serene vertical breathing float (pauses proportionally with spin)
     const breathFactor = spinSpeedRef.current / IDLE_SPIN_SPEED;
-    const targetY = Math.sin(state.clock.elapsedTime * 1.1) * 0.032 * breathFactor;
+    const targetY = Math.sin(t * 1.05) * 0.028 * breathFactor;
     group.position.y = THREE.MathUtils.damp(group.position.y, targetY, 4, delta);
   });
 
@@ -131,10 +158,7 @@ export function ClayModelStage({ modelUrl }: ClayModelStageProps) {
     [placedStickers],
   );
 
-  const assetMap = useMemo(() => {
-    const map = new Map(catalog.map((a) => [a.id, a]));
-    return map;
-  }, [catalog]);
+  const assetMap = useMemo(() => new Map(catalog.map((a) => [a.id, a])), [catalog]);
 
   const previewAsset =
     dragSession?.snapPreview ? assetMap.get(dragSession.assetId) ?? null : null;
@@ -144,9 +168,15 @@ export function ClayModelStage({ modelUrl }: ClayModelStageProps) {
       <mesh
         ref={setModelMesh}
         geometry={normalizedGeometry}
-        material={clayMaterial}
+        material={activeMaterial}
         castShadow={false}
         receiveShadow={false}
+        onClick={(e) => {
+          // Only deselect on a clean tap on bare cat surface (never after orbit drag)
+          if (e.delta > 5) return;
+          e.stopPropagation();
+          selectSticker(null);
+        }}
       />
 
       {modelMesh &&

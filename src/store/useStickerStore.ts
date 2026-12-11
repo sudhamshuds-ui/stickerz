@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { DEFAULT_STICKERS } from '../data/defaultStickers';
 import type {
+  CatMaterialMode,
   DragSession,
   ModelAsset,
   PlacedSticker,
@@ -30,20 +31,26 @@ interface StickerState {
   selectedStickerId: string | null;
   dragSession: DragSession | null;
   activeModel: ModelAsset;
+  catMaterialMode: CatMaterialMode;
+  sunlightGobo: boolean;
   nextLayerIndex: number;
   past: PlacedSticker[][];
   future: PlacedSticker[][];
   hasPlacedFirstSticker: boolean;
+
+  // Appearance toggles
+  setCatMaterialMode: (mode: CatMaterialMode) => void;
+  toggleSunlightGobo: () => void;
 
   // Catalog actions
   shuffleCatalog: () => void;
   addUserStickerAsset: (asset: Omit<StickerAsset, 'source'>) => void;
   setActiveModel: (model: ModelAsset) => void;
 
-  // Selection
+  // Selection (stickers ONLY — never selects the 3D model)
   selectSticker: (id: string | null) => void;
 
-  // Drag lifecycle (works identically for dock drag & in-scene sticker drag)
+  // Drag lifecycle
   startDockDrag: (
     assetId: string,
     clientX: number,
@@ -65,10 +72,10 @@ interface StickerState {
   commitDrag: () => { action: 'stuck' | 'floated' | 'selected' | 'cancelled'; stickerId?: string };
   cancelDrag: () => void;
 
-  // Quick-spawn floating sticker (click / keyboard accessible fallback from dock)
+  // Click-to-spawn floating sticker from dock
   spawnFloatingFromDock: (assetId: string) => string;
 
-  // Deletion & History (ready for Phase 2 Auto-Stick swarm + Undo!)
+  // Deletion & History
   deleteSticker: (id: string) => PlacedSticker | null;
   clearAllStickers: () => void;
   undo: () => boolean;
@@ -82,14 +89,20 @@ export const useStickerStore = create<StickerState>((set, get) => ({
   dragSession: null,
   activeModel: {
     id: 'clay-cat',
-    name: 'Clay Cat',
+    name: 'Cat',
     url: '/models/clay-cat.glb',
     source: 'builtin',
   },
+  catMaterialMode: 'clay',
+  sunlightGobo: true,
   nextLayerIndex: 1,
   past: [],
   future: [],
   hasPlacedFirstSticker: false,
+
+  setCatMaterialMode: (mode) => set({ catMaterialMode: mode }),
+
+  toggleSunlightGobo: () => set((state) => ({ sunlightGobo: !state.sunlightGobo })),
 
   shuffleCatalog: () =>
     set((state) => ({
@@ -112,11 +125,10 @@ export const useStickerStore = create<StickerState>((set, get) => ({
 
   selectSticker: (id) => set({ selectedStickerId: id }),
 
-  startDockDrag: (assetId, clientX, clientY, initialWorldPos = [0, -1.6, 1.5]) => {
+  startDockDrag: (assetId, clientX, clientY, initialWorldPos = [0, -1.4, 2.0]) => {
     const asset = get().catalog.find((a) => a.id === assetId);
     if (!asset) return;
-    // Playful subtle random angle so stickers feel hand-placed
-    const twist = (Math.random() - 0.5) * 0.34;
+    const twist = (Math.random() - 0.5) * 0.32;
     set({
       selectedStickerId: null,
       dragSession: {
@@ -172,7 +184,7 @@ export const useStickerStore = create<StickerState>((set, get) => ({
     const session = state.dragSession;
     if (!session) return { action: 'cancelled' };
 
-    // Click without dragging on an existing 3D sticker -> simply keep it selected!
+    // Click without dragging on an existing 3D sticker -> select it cleanly
     if (session.origin === 'scene' && !session.hasMoved && session.stickerId) {
       set({
         dragSession: null,
@@ -186,7 +198,7 @@ export const useStickerStore = create<StickerState>((set, get) => ({
     const nextHistory = [...state.past.slice(-(MAX_HISTORY - 1)), snapshot];
 
     if (session.snapPreview) {
-      // Snap & stick onto the 3D model surface!
+      // Gradually lay down & stick from the live tacky partial-stick progress!
       const snap = session.snapPreview;
       if (session.origin === 'dock') {
         const id = uid('stk');
@@ -206,6 +218,8 @@ export const useStickerStore = create<StickerState>((set, get) => ({
             localPosition: snap.localPosition,
             localNormal: snap.localNormal,
             twist: snap.twist,
+            initialStickProgress: snap.tackyProgress,
+            peelDir: snap.peelDir,
           },
         };
         set({
@@ -230,6 +244,8 @@ export const useStickerStore = create<StickerState>((set, get) => ({
                   localPosition: snap.localPosition,
                   localNormal: snap.localNormal,
                   twist: snap.twist,
+                  initialStickProgress: snap.tackyProgress,
+                  peelDir: snap.peelDir,
                 },
               }
             : s,
@@ -247,7 +263,7 @@ export const useStickerStore = create<StickerState>((set, get) => ({
       }
     }
 
-    // Released far from the 3D model -> float around as wavy cloth/paper in 3D space!
+    // Released far from the 3D model -> float around as wavy cloth/paper in 3D space
     const floatRot: Vec3 = [
       (Math.random() - 0.5) * 0.14,
       (Math.random() - 0.5) * 0.24,
@@ -318,12 +334,11 @@ export const useStickerStore = create<StickerState>((set, get) => ({
     const state = get();
     const asset = state.catalog.find((a) => a.id === assetId);
     const id = uid('stk');
-    // Spawn comfortably inside the studio frame beside the cat (visible on desktop & tablet!)
     const floatingCount = state.placedStickers.filter((s) => s.mode === 'floating').length;
     const side = floatingCount % 2 === 0 ? -1 : 1;
-    const x = side * (1.42 + (floatingCount % 3) * 0.14);
-    const y = 0.32 - (floatingCount % 3) * 0.28 + (Math.random() - 0.5) * 0.14;
-    const z = 0.15 + Math.random() * 0.25;
+    const x = side * (1.68 + (floatingCount % 3) * 0.14);
+    const y = 0.28 - (floatingCount % 3) * 0.26 + (Math.random() - 0.5) * 0.12;
+    const z = 0.48 + Math.random() * 0.2;
 
     const created: PlacedSticker = {
       id,
@@ -334,7 +349,7 @@ export const useStickerStore = create<StickerState>((set, get) => ({
       settledAt: performance.now(),
       floating: {
         position: [x, y, z],
-        rotation: [(Math.random() - 0.5) * 0.14, -side * 0.26, (Math.random() - 0.5) * 0.26],
+        rotation: [(Math.random() - 0.5) * 0.14, -side * 0.24, (Math.random() - 0.5) * 0.26],
         phase: Math.random() * Math.PI * 2,
       },
     };

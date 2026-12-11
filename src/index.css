@@ -4,6 +4,7 @@
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
   --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  --studio-bg: #e8e8e5;
   --font-sans: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-mono: "Space Mono", ui-monospace, SFMono-Regular, monospace;
 }
@@ -22,7 +23,7 @@ body,
   margin: 0;
   padding: 0;
   overflow: hidden;
-  background-color: #ffffff;
+  background-color: var(--studio-bg);
   font-family: var(--font-sans);
   overscroll-behavior: none;
   user-select: none;
@@ -34,6 +35,79 @@ canvas {
   touch-action: none;
 }
 
+/* Apple-style translucent frosted material layers with top specular catchlight */
+.surface-glass {
+  background: rgba(255, 255, 255, 0.72);
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.88),
+    0 0 0 1px rgba(31, 30, 28, 0.065),
+    0 12px 32px -10px rgba(40, 32, 20, 0.14),
+    0 2px 8px -2px rgba(40, 32, 20, 0.06);
+}
+
+.surface-glass-chip {
+  background: rgba(255, 255, 255, 0.76);
+  backdrop-filter: blur(16px) saturate(180%);
+  -webkit-backdrop-filter: blur(16px) saturate(180%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    0 0 0 1px rgba(31, 30, 28, 0.075),
+    0 4px 12px -2px rgba(40, 32, 20, 0.11);
+}
+
+/* Responsive tactile press (instant feedback on pointer-down, Emil & Apple rules) */
+.pressable {
+  transition:
+    transform 120ms var(--ease-out),
+    background-color 150ms ease,
+    color 150ms ease,
+    opacity 150ms ease;
+}
+
+.pressable:active {
+  transform: scale(0.95);
+}
+
+/* Sticker dock tile: hover lift gated strictly to fine pointer devices (no sticky touch hover!) */
+.sticker-tile {
+  transition:
+    transform 160ms var(--ease-out),
+    background-color 150ms ease;
+}
+
+.sticker-tile:active {
+  transform: scale(0.94);
+}
+
+.sticker-tile-img {
+  transition: transform 160ms var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .sticker-tile:hover {
+    background-color: rgba(31, 30, 28, 0.055);
+  }
+  .sticker-tile:hover .sticker-tile-img {
+    transform: translateY(-3px) scale(1.05);
+  }
+}
+
+/* Base UI tooltip entrance: origin-aware, crisp 125ms ease-out (Emil standard) */
+.studio-tooltip {
+  transform-origin: var(--transform-origin);
+  transition:
+    transform 125ms var(--ease-out),
+    opacity 125ms var(--ease-out);
+}
+
+.studio-tooltip[data-starting-style],
+.studio-tooltip[data-ending-style] {
+  opacity: 0;
+  transform: scale(0.94);
+}
+
 /* Clean hidden scrollbar for the sticker dock */
 .no-scrollbar {
   scrollbar-width: none;
@@ -43,13 +117,25 @@ canvas {
   display: none;
 }
 
-/* Reduced motion support (ships with every transition) */
+/* Apple reduced-transparency accessibility fallback */
+@media (prefers-reduced-transparency: reduce) {
+  .surface-glass,
+  .surface-glass-chip {
+    background: rgba(255, 255, 255, 0.96);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}
+
+/* Reduced motion: keep gentle opacity/color comprehension cues, drop transform slides */
 @media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+  .pressable:active,
+  .sticker-tile:active,
+  .sticker-tile:hover .sticker-tile-img {
+    transform: none !important;
+  }
+  .studio-tooltip[data-starting-style],
+  .studio-tooltip[data-ending-style] {
+    transform: none;
   }
 }

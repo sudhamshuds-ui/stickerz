@@ -11,7 +11,6 @@ export function App() {
     const onKeyDown = (e: KeyboardEvent) => {
       const store = useStickerStore.getState();
 
-      // Escape: cancel drag or deselect
       if (e.key === 'Escape') {
         if (store.dragSession) {
           store.cancelDrag();
@@ -21,7 +20,6 @@ export function App() {
         return;
       }
 
-      // Delete / Backspace: remove selected sticker with undo toast
       if (
         (e.key === 'Delete' || e.key === 'Backspace') &&
         store.selectedStickerId &&
@@ -41,7 +39,6 @@ export function App() {
         return;
       }
 
-      // Cmd/Ctrl + Z (and Shift+Z for Redo)
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault();
         if (e.shiftKey) {
@@ -57,7 +54,7 @@ export function App() {
   }, []);
 
   return (
-    <main className="relative h-full w-full overflow-hidden bg-white">
+    <main className="relative h-full w-full overflow-hidden bg-[#e8e8e5]">
       <SceneCanvas />
       <TopBar />
       <DeletePill />

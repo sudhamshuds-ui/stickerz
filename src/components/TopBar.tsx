@@ -1,17 +1,22 @@
 import { Tooltip } from '@base-ui/react/tooltip';
-import { AnimatePresence, motion } from 'motion/react';
-import { RotateCcw, Trash } from 'lucide-react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
+import { RotateCcw, Sparkles, Sun, Trash } from 'lucide-react';
+import clsx from 'clsx';
 import { toast } from 'sonner';
 import { useStickerStore } from '../store/useStickerStore';
 
 /**
- * Whisper-quiet floating studio top bar:
- *  - Brand mark + active 3D model pill
- *  - Contextual first-time drag hint that fades out once user places their first sticker
- *  - Subtle Undo & Clear actions when stickers are in the scene
+ * Minimal Apple-translucent studio top bar:
+ *  - Brand mark + 2-segment Material switcher (White Clay | Aura Glass) + Sunlight Gobo toggle
+ *  - Quiet first-time onboarding cue that fades away once first sticker is placed
+ *  - Subtle stuck counter + Undo & Clear actions with instant-subsequent Base UI tooltips
  */
 export function TopBar() {
-  const activeModel = useStickerStore((s) => s.activeModel);
+  const prefersReducedMotion = useReducedMotion();
+  const catMaterialMode = useStickerStore((s) => s.catMaterialMode);
+  const setCatMaterialMode = useStickerStore((s) => s.setCatMaterialMode);
+  const sunlightGobo = useStickerStore((s) => s.sunlightGobo);
+  const toggleSunlightGobo = useStickerStore((s) => s.toggleSunlightGobo);
   const placedCount = useStickerStore((s) => s.placedStickers.length);
   const stuckCount = useStickerStore(
     (s) => s.placedStickers.filter((item) => item.mode === 'stuck').length,
@@ -33,53 +38,115 @@ export function TopBar() {
   };
 
   return (
-    <Tooltip.Provider delay={400}>
+    <Tooltip.Provider delay={450} closeDelay={0}>
       <header className="pointer-events-none fixed inset-x-0 top-0 z-20 flex items-center justify-between px-5 py-4">
-        {/* Left: Brand & Model Pill */}
+        {/* Left: Brand, Material Switcher (White Clay / Aura Glass), and Sunlight Gobo Toggle */}
         <div className="pointer-events-auto flex items-center gap-2.5">
           <span className="text-[15px] font-semibold tracking-[-0.03em] text-neutral-900">
             stickerz
           </span>
-          <span
-            className="rounded-full bg-white/90 px-2.5 py-0.5 font-mono text-[11px] text-neutral-500 backdrop-blur-md"
-            style={{
-              boxShadow: '0 0 0 1px rgba(15, 23, 42, 0.07)',
-            }}
+
+          {/* Apple-style translucent segmented control for Cat Material */}
+          <div
+            role="radiogroup"
+            aria-label="Cat material finish"
+            className="surface-glass-chip relative flex h-8 items-center rounded-full p-0.5 text-[12px] font-medium"
           >
-            {activeModel.name}
-          </span>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={catMaterialMode === 'clay'}
+              onClick={() => setCatMaterialMode('clay')}
+              className={clsx(
+                'pressable relative z-10 flex h-7 cursor-pointer items-center rounded-full px-2.5 transition-colors duration-150',
+                catMaterialMode === 'clay'
+                  ? 'bg-neutral-900 text-white shadow-xs'
+                  : 'text-neutral-600 hover:text-neutral-900',
+              )}
+            >
+              White Clay
+            </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={catMaterialMode === 'glass'}
+              onClick={() => setCatMaterialMode('glass')}
+              className={clsx(
+                'pressable relative z-10 flex h-7 cursor-pointer items-center gap-1 rounded-full px-2.5 transition-colors duration-150',
+                catMaterialMode === 'glass'
+                  ? 'bg-neutral-900 text-white shadow-xs'
+                  : 'text-neutral-600 hover:text-neutral-900',
+              )}
+            >
+              <Sparkles className="h-3 w-3" />
+              <span>Aura Glass</span>
+            </button>
+          </div>
+
+          {/* Sunlight Gobo Toggle */}
+          <Tooltip.Root>
+            <Tooltip.Trigger
+              render={
+                <button
+                  type="button"
+                  onClick={toggleSunlightGobo}
+                  aria-pressed={sunlightGobo}
+                  aria-label="Toggle sunlight gobo lighting"
+                  className={clsx(
+                    'surface-glass-chip pressable flex h-8 w-8 cursor-pointer items-center justify-center rounded-full',
+                    sunlightGobo
+                      ? 'text-amber-600'
+                      : 'text-neutral-400 hover:text-neutral-700',
+                  )}
+                />
+              }
+            >
+              <Sun className="h-3.5 w-3.5" />
+            </Tooltip.Trigger>
+            <Tooltip.Portal>
+              <Tooltip.Positioner side="bottom" sideOffset={8} className="z-40">
+                <Tooltip.Popup className="studio-tooltip rounded-full bg-neutral-900 px-2.5 py-1 text-[11px] font-medium text-white shadow-md">
+                  {sunlightGobo ? 'Sunlight gobo: On' : 'Sunlight gobo: Off'}
+                </Tooltip.Popup>
+              </Tooltip.Positioner>
+            </Tooltip.Portal>
+          </Tooltip.Root>
         </div>
 
-        {/* Center: Quiet onboarding cue that fades away after first placement */}
-        <div className="pointer-events-none hidden md:block">
+        {/* Center: Quiet onboarding cue that fades out cleanly once first sticker is placed */}
+        <div className="pointer-events-none hidden lg:block">
           <AnimatePresence>
             {!hasPlacedFirstSticker && (
               <motion.p
                 key="hint"
-                initial={{ opacity: 0, y: -4 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -4 }}
-                transition={{ duration: 0.22, ease: [0.23, 1, 0.32, 1] }}
-                className="rounded-full bg-white/85 px-3.5 py-1.5 text-[12px] text-neutral-500 backdrop-blur-md"
-                style={{
-                  boxShadow: '0 0 0 1px rgba(15, 23, 42, 0.06)',
-                }}
+                initial={
+                  prefersReducedMotion
+                    ? { opacity: 0 }
+                    : { opacity: 0, transform: 'translateY(-4px)' }
+                }
+                animate={
+                  prefersReducedMotion
+                    ? { opacity: 1 }
+                    : { opacity: 1, transform: 'translateY(0px)' }
+                }
+                exit={
+                  prefersReducedMotion
+                    ? { opacity: 0 }
+                    : { opacity: 0, transform: 'translateY(-4px)' }
+                }
+                transition={{ duration: 0.2, ease: [0.23, 1, 0.32, 1] }}
+                className="surface-glass-chip rounded-full px-3.5 py-1.5 text-[12px] tracking-[-0.01em] text-neutral-600"
               >
-                Drag a sticker onto the cat — or drop in space to float
+                Drag a sticker close to the cat to feel it catch &amp; stick
               </motion.p>
             )}
           </AnimatePresence>
         </div>
 
-        {/* Right: Minimal actions (appear cleanly only when active) */}
+        {/* Right: Contextual Undo & Clear controls */}
         <div className="pointer-events-auto flex items-center gap-1.5">
           {placedCount > 0 && (
-            <span
-              className="mr-1 rounded-full bg-white/90 px-2.5 py-1 font-mono text-[11px] text-neutral-500 tabular-nums backdrop-blur-md"
-              style={{
-                boxShadow: '0 0 0 1px rgba(15, 23, 42, 0.07)',
-              }}
-            >
+            <span className="surface-glass-chip mr-1 rounded-full px-2.5 py-1 font-mono text-[11px] text-neutral-600 tabular-nums">
               {stuckCount}/{placedCount} stuck
             </span>
           )}
@@ -92,11 +159,7 @@ export function TopBar() {
                     type="button"
                     onClick={() => undo()}
                     aria-label="Undo last action"
-                    className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full bg-white/92 text-neutral-600 backdrop-blur-md transition-[transform,background-color,color] duration-150 hover:bg-neutral-100 hover:text-neutral-950 active:scale-[0.94]"
-                    style={{
-                      boxShadow:
-                        '0 0 0 1px rgba(15, 23, 42, 0.08), 0 2px 6px -1px rgba(15, 23, 42, 0.06)',
-                    }}
+                    className="surface-glass-chip pressable flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-neutral-700 hover:text-neutral-950"
                   />
                 }
               >
@@ -104,7 +167,7 @@ export function TopBar() {
               </Tooltip.Trigger>
               <Tooltip.Portal>
                 <Tooltip.Positioner side="bottom" sideOffset={8} className="z-40">
-                  <Tooltip.Popup className="rounded-full bg-neutral-900 px-2.5 py-1 text-[11px] font-medium text-white shadow-md">
+                  <Tooltip.Popup className="studio-tooltip rounded-full bg-neutral-900 px-2.5 py-1 text-[11px] font-medium text-white shadow-md">
                     Undo (⌘Z)
                   </Tooltip.Popup>
                 </Tooltip.Positioner>
@@ -120,11 +183,7 @@ export function TopBar() {
                     type="button"
                     onClick={handleClear}
                     aria-label="Clear all stickers"
-                    className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full bg-white/92 text-neutral-600 backdrop-blur-md transition-[transform,background-color,color] duration-150 hover:bg-red-50 hover:text-red-600 active:scale-[0.94]"
-                    style={{
-                      boxShadow:
-                        '0 0 0 1px rgba(15, 23, 42, 0.08), 0 2px 6px -1px rgba(15, 23, 42, 0.06)',
-                    }}
+                    className="surface-glass-chip pressable flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-neutral-700 hover:bg-red-50/90 hover:text-red-600"
                   />
                 }
               >
@@ -132,7 +191,7 @@ export function TopBar() {
               </Tooltip.Trigger>
               <Tooltip.Portal>
                 <Tooltip.Positioner side="bottom" sideOffset={8} className="z-40">
-                  <Tooltip.Popup className="rounded-full bg-neutral-900 px-2.5 py-1 text-[11px] font-medium text-white shadow-md">
+                  <Tooltip.Popup className="studio-tooltip rounded-full bg-neutral-900 px-2.5 py-1 text-[11px] font-medium text-white shadow-md">
                     Clear scene
                   </Tooltip.Popup>
                 </Tooltip.Positioner>

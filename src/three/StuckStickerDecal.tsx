@@ -7,17 +7,19 @@ import { buildFastStickerDecal } from './fastDecal';
 import { createDecalStickerMaterial, STICKER_UV_PAD } from './stickerShaders';
 import type { PlacedSticker, SnapPreview, StickerAsset } from '../types/stickers';
 
+const LAY_DOWN_DURATION_MS = 440;
+
+/**
+ * Surface-conforming matte-paper sticker projected onto the 3D model mesh.
+ * When released from tacky contact, gradually rolls and lays down flush across
+ * the curved surface (`uStickProgress: initial -> 1.0`) like pressing vinyl by hand!
+ */
 interface StuckStickerDecalProps {
   sticker: PlacedSticker;
   asset: StickerAsset;
   targetMesh: THREE.Mesh;
 }
 
-/**
- * Surface-conforming vinyl sticker projected onto the 3D model mesh via
- * spatial-filtered DecalGeometry. Layers cleanly atop previous stickers via
- * progressive renderOrder + polygonOffset, and supports click-select & peel-off drag.
- */
 export function StuckStickerDecal({
   sticker,
   asset,
@@ -36,10 +38,15 @@ export function StuckStickerDecal({
 
   const texture = useMemo(() => getStickerTexture(asset.src), [asset.src]);
 
-  const material = useMemo(
-    () => createDecalStickerMaterial(texture, asset.aspect, sticker.layerIndex),
-    [texture, asset.aspect, sticker.layerIndex],
-  );
+  const material = useMemo(() => {
+    const m = createDecalStickerMaterial(texture, asset.aspect, sticker.layerIndex);
+    const initialP = sticker.stuck?.initialStickProgress ?? 0.36;
+    const pDir = sticker.stuck?.peelDir ?? [0.72, 0.69];
+    m.uniforms.uStickProgress.value = initialP;
+    m.uniforms.uPeelDir.value.set(pDir[0], pDir[1]);
+    m.uniforms.uPeelLift.value = 0.27;
+    return m;
+  }, [texture, asset.aspect, sticker.layerIndex]);
 
   useEffect(() => {
     return () => {
@@ -49,11 +56,17 @@ export function StuckStickerDecal({
 
   const stuck = sticker.stuck;
 
+  // Update peel direction & initial stick start if sticker was repositioned
+  useEffect(() => {
+    if (!stuck) return;
+    material.uniforms.uPeelDir.value.set(stuck.peelDir[0], stuck.peelDir[1]);
+    material.uniforms.uStickProgress.value = stuck.initialStickProgress;
+  }, [stuck?.peelDir[0], stuck?.peelDir[1], stuck?.initialStickProgress, sticker.settledAt, material]);
+
   const geometry = useMemo(() => {
     if (!stuck) return null;
     const localPos = new THREE.Vector3(...stuck.localPosition);
     const localNorm = new THREE.Vector3(...stuck.localNormal);
-    // Tiny progressive radial lift per layer prevents z-fighting on overlapping stickers
     const lift = 0.002 + Math.min(sticker.layerIndex, 40) * 0.00055;
     return buildFastStickerDecal(
       targetMesh,
@@ -86,47 +99,62 @@ export function StuckStickerDecal({
 
   useEffect(() => {
     if (!hovered) return;
-    document.body.style.cursor = 'grab';
+    document.body.style.cursor = 'pointer';
     return () => {
-      if (document.body.style.cursor === 'grab') {
+      if (document.body.style.cursor === 'pointer') {
         document.body.style.cursor = 'auto';
       }
     };
   }, [hovered]);
 
+  const reducedMotionRef = useRef(
+    typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches,
+  );
+
   useFrame((state, delta) => {
     const mesh = meshRef.current;
-    if (!mesh) return;
+    if (!mesh || !stuck) return;
 
-    // Hide the committed decal while it is being dragged to a new position or peeled off
     mesh.visible = !isActivelyMoving;
     if (isActivelyMoving) return;
 
+    const store = useStickerStore.getState();
     material.uniforms.uTime.value = state.clock.elapsedTime;
+    material.uniforms.uGoboEnabled.value = store.sunlightGobo ? 1.0 : 0.0;
+    material.uniforms.uReducedMotion.value = reducedMotionRef.current ? 1.0 : 0.0;
+
+    // Forage-style crisp hover & selected transitions
     material.uniforms.uSelected.value = THREE.MathUtils.damp(
       material.uniforms.uSelected.value,
       isSelected ? 1 : 0,
-      12,
+      14,
       delta,
     );
     material.uniforms.uHover.value = THREE.MathUtils.damp(
       material.uniforms.uHover.value,
       hovered ? 1 : 0,
-      14,
+      16,
       delta,
     );
 
-    // Quick tactile slap-on opacity/settle ramp (150ms ease-out)
-    const ageMs = performance.now() - sticker.settledAt;
-    const settleT = Math.min(1, ageMs / 150);
-    const eased = 1 - Math.pow(1 - settleT, 3);
-    material.uniforms.uOpacity.value = 0.86 + 0.14 * eased;
+    // Gradual tactile lay-down wave after release:
+    // Smoothly rolls from the live tacky partial-stick progress -> 1.0 flush against the curved cat!
+    if (reducedMotionRef.current) {
+      material.uniforms.uStickProgress.value = 1.0;
+    } else {
+      const elapsed = performance.now() - sticker.settledAt;
+      const t = Math.min(1, elapsed / LAY_DOWN_DURATION_MS);
+      // Strong Apple-style critically-damped ease-out (fast initial tack, silky gentle final lay-down)
+      const eased = 1 - Math.pow(1 - t, 3.4);
+      const startP = stuck.initialStickProgress;
+      material.uniforms.uStickProgress.value = startP + (1.0 - startP) * eased;
+    }
   });
 
   if (!geometry || !stuck) return null;
 
   const handlePointerDown = (e: ThreeEvent<PointerEvent>) => {
-    // Only grab if click is inside the actual die-cut sticker region (not transparent glow pad)
     if (e.uv) {
       const m = STICKER_UV_PAD * 0.72;
       if (e.uv.x < m || e.uv.x > 1 - m || e.uv.y < m || e.uv.y > 1 - m) {
@@ -158,6 +186,13 @@ export function StuckStickerDecal({
       }}
       onPointerOut={() => setHovered(false)}
       onPointerDown={handlePointerDown}
+      onClick={(e) => {
+        if (e.uv) {
+          const m = STICKER_UV_PAD * 0.72;
+          if (e.uv.x < m || e.uv.x > 1 - m || e.uv.y < m || e.uv.y > 1 - m) return;
+        }
+        e.stopPropagation();
+      }}
     />
   );
 }
@@ -169,8 +204,9 @@ interface SnapPreviewDecalProps {
 }
 
 /**
- * Live curved surface-conformed preview while dragging a sticker over the 3D model.
- * Floats ~14mm off the clay surface so the slap-on release feels visibly physical!
+ * Live tacky partial-stick preview while dragging near or over the 3D cat:
+ * One edge/half catches onto the curved surface while the trailing flap curls
+ * outward & flutters toward the pointer — zero mesh clipping!
  */
 export function SnapPreviewDecal({
   preview,
@@ -178,10 +214,15 @@ export function SnapPreviewDecal({
   targetMesh,
 }: SnapPreviewDecalProps) {
   const texture = useMemo(() => getStickerTexture(asset.src), [asset.src]);
+  const smoothProgressRef = useRef(0.16);
+
   const material = useMemo(() => {
     const m = createDecalStickerMaterial(texture, asset.aspect, 95);
     m.uniforms.uIsPreview.value = 1.0;
-    m.uniforms.uSelected.value = 1.0;
+    m.uniforms.uSelected.value = 0.0;
+    m.uniforms.uHover.value = 0.7;
+    m.uniforms.uPeelLift.value = 0.30;
+    m.uniforms.uStickProgress.value = 0.22;
     return m;
   }, [texture, asset.aspect]);
 
@@ -199,9 +240,9 @@ export function SnapPreviewDecal({
       localPos,
       localNorm,
       asset.aspect,
-      preview.scale * 1.03,
+      preview.scale,
       preview.twist,
-      0.022,
+      0.004,
     );
   }, [
     targetMesh,
@@ -218,12 +259,27 @@ export function SnapPreviewDecal({
 
   useEffect(() => {
     return () => {
-      geometry.dispose();
+      geometry?.dispose();
     };
   }, [geometry]);
 
-  useFrame((state) => {
+  useFrame((state, delta) => {
+    const store = useStickerStore.getState();
     material.uniforms.uTime.value = state.clock.elapsedTime;
+    material.uniforms.uGoboEnabled.value = store.sunlightGobo ? 1.0 : 0.0;
+
+    // Smoothly track tacky adhesion progress & peel direction as the user glides across the cat!
+    smoothProgressRef.current = THREE.MathUtils.damp(
+      smoothProgressRef.current,
+      preview.tackyProgress,
+      11,
+      delta,
+    );
+    material.uniforms.uStickProgress.value = smoothProgressRef.current;
+
+    const curDir = material.uniforms.uPeelDir.value as THREE.Vector2;
+    curDir.x = THREE.MathUtils.damp(curDir.x, preview.peelDir[0], 10, delta);
+    curDir.y = THREE.MathUtils.damp(curDir.y, preview.peelDir[1], 10, delta);
   });
 
   return <mesh geometry={geometry} material={material} renderOrder={450} />;
