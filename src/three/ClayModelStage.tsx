@@ -3,21 +3,20 @@ import * as THREE from 'three';
 import { useFrame } from '@react-three/fiber';
 import { useGLTF } from '@react-three/drei';
 import { useStickerStore } from '../store/useStickerStore';
-import { createAuraGlassMaterial, createWhiteClayMaterial } from './catMaterials';
+import { createWhiteClayMaterial } from './catMaterials';
 import { sceneRegistry } from './sceneRegistry';
 import { SnapPreviewDecal, StuckStickerDecal } from './StuckStickerDecal';
 
-const IDLE_SPIN_SPEED = 0.22; // Calm meditative studio turntable speed (rad/s)
+const IDLE_SPIN_SPEED = 0.22;
 
 interface ClayModelStageProps {
   modelUrl: string;
 }
 
 /**
- * Hero 3D model stage. Loads the ultra-smooth Blender cat (or future uploaded GLB),
- * renders either Ultra-Smooth White Clay OR Frosted Aura Glass subsurface material
- * synchronized with dappled sunlight gobos, rotates calmly, slows smoothly to zero
- * when a sticker approaches, and NEVER highlights/selects itself (stickers only!).
+ * Hero 3D ultra-smooth rounded White Clay cat stage with dappled sunlight gobos.
+ * Calmly rotates in space, smoothly eases to zero when a sticker comes near,
+ * hosts all stuck surface-conforming decals, and is never selectable itself.
  */
 export function ClayModelStage({ modelUrl }: ClayModelStageProps) {
   const groupRef = useRef<THREE.Group>(null);
@@ -28,7 +27,6 @@ export function ClayModelStage({ modelUrl }: ClayModelStageProps) {
   const placedStickers = useStickerStore((s) => s.placedStickers);
   const catalog = useStickerStore((s) => s.catalog);
   const dragSession = useStickerStore((s) => s.dragSession);
-  const catMaterialMode = useStickerStore((s) => s.catMaterialMode);
   const selectSticker = useStickerStore((s) => s.selectSticker);
 
   const normalizedGeometry = useMemo(() => {
@@ -76,17 +74,12 @@ export function ClayModelStage({ modelUrl }: ClayModelStageProps) {
   }, [normalizedGeometry]);
 
   const whiteClayMaterial = useMemo(() => createWhiteClayMaterial(), []);
-  const auraGlassMaterial = useMemo(() => createAuraGlassMaterial(), []);
 
   useEffect(() => {
     return () => {
       whiteClayMaterial.dispose();
-      auraGlassMaterial.dispose();
     };
-  }, [whiteClayMaterial, auraGlassMaterial]);
-
-  const activeMaterial =
-    catMaterialMode === 'glass' ? auraGlassMaterial : whiteClayMaterial;
+  }, [whiteClayMaterial]);
 
   useEffect(() => {
     sceneRegistry.modelGroup = groupRef.current;
@@ -101,7 +94,6 @@ export function ClayModelStage({ modelUrl }: ClayModelStageProps) {
     };
   }, [normalizedGeometry, modelMesh]);
 
-  // Calm turntable rotation + live sunlight gobo uniform animation
   useFrame((state, delta) => {
     const group = groupRef.current;
     if (!group) return;
@@ -113,13 +105,6 @@ export function ClayModelStage({ modelUrl }: ClayModelStageProps) {
     whiteClayMaterial.uniforms.uTime.value = t;
     whiteClayMaterial.uniforms.uGoboEnabled.value = THREE.MathUtils.damp(
       whiteClayMaterial.uniforms.uGoboEnabled.value,
-      goboVal,
-      7,
-      delta,
-    );
-    auraGlassMaterial.uniforms.uTime.value = t;
-    auraGlassMaterial.uniforms.uGoboEnabled.value = THREE.MathUtils.damp(
-      auraGlassMaterial.uniforms.uGoboEnabled.value,
       goboVal,
       7,
       delta,
@@ -149,7 +134,7 @@ export function ClayModelStage({ modelUrl }: ClayModelStageProps) {
 
     group.rotation.y += spinSpeedRef.current * delta;
     const breathFactor = spinSpeedRef.current / IDLE_SPIN_SPEED;
-    const targetY = Math.sin(t * 1.05) * 0.028 * breathFactor;
+    const targetY = Math.sin(t * 1.05) * 0.025 * breathFactor;
     group.position.y = THREE.MathUtils.damp(group.position.y, targetY, 4, delta);
   });
 
@@ -168,11 +153,10 @@ export function ClayModelStage({ modelUrl }: ClayModelStageProps) {
       <mesh
         ref={setModelMesh}
         geometry={normalizedGeometry}
-        material={activeMaterial}
+        material={whiteClayMaterial}
         castShadow={false}
         receiveShadow={false}
         onClick={(e) => {
-          // Only deselect on a clean tap on bare cat surface (never after orbit drag)
           if (e.delta > 5) return;
           e.stopPropagation();
           selectSticker(null);

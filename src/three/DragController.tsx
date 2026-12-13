@@ -3,30 +3,26 @@ import * as THREE from 'three';
 import { useFrame, useThree } from '@react-three/fiber';
 import { useStickerStore } from '../store/useStickerStore';
 import { sceneRegistry } from './sceneRegistry';
-import type { SnapPreview, Vec2, Vec3 } from '../types/stickers';
+import type { SnapPreview, Vec3 } from '../types/stickers';
 
 const DRAG_MOVE_THRESHOLD_PX = 5;
-const MAGNETIC_CATCH_MARGIN = 0.42; // Distance outside cat edge where sticker starts catching & sticking!
-const PROXIMITY_OUTER_RADIUS = 2.65;
+const PROXIMITY_OUTER_RADIUS = 2.55;
+const PROXIMITY_INNER_RADIUS = 1.38;
 
 /**
- * Unified 3D interaction engine:
- *  - Bridges continuous pointer drags straight from the DOM StickerDock into 3D space
- *  - Collision-free floating drag surface (NEVER slices or intersects into the 3D cat!)
- *  - Magnetic tacky catch zone: as a sticker nears the cat, its nearest edge catches & starts
- *    sticking first while the trailing flap stays peeled up toward the cursor!
- *  - Projects the selected sticker's 3D world position to screen coords at 60fps for DeletePill
+ * Clean, calm, collision-free 3D drag controller:
+ *  - Smooth floating drag plane kept gently in front of the cat (no harsh clipping!)
+ *  - Direct-hit snap ONLY when pointer is over the cat mesh (no jumpy magnetic edge snatching!)
+ *  - Smoothly damps snap position/normal so curved preview glides cleanly across the rounded cat
+ *  - Projects selected sticker anchor at 60fps for DeletePill
  */
 export function DragController() {
   const { camera, gl, size } = useThree();
 
   const raycaster = useMemo(() => new THREE.Raycaster(), []);
-  const magnetRaycaster = useMemo(() => new THREE.Raycaster(), []);
   const ndc = useMemo(() => new THREE.Vector2(), []);
   const dragPlane = useMemo(() => new THREE.Plane(), []);
   const camDir = useMemo(() => new THREE.Vector3(), []);
-  const camRight = useMemo(() => new THREE.Vector3(), []);
-  const camUp = useMemo(() => new THREE.Vector3(), []);
   const planeHit = useMemo(() => new THREE.Vector3(), []);
   const modelCenter = useMemo(() => new THREE.Vector3(), []);
   const invModelMatrix = useMemo(() => new THREE.Matrix4(), []);
@@ -35,7 +31,11 @@ export function DragController() {
   const localNorm = useMemo(() => new THREE.Vector3(), []);
   const worldNorm = useMemo(() => new THREE.Vector3(), []);
   const projVec = useMemo(() => new THREE.Vector3(), []);
-  const smoothPeelDir = useRef<Vec2>([0.72, 0.69]);
+
+  // Smoothed snap target so curved preview glides smoothly without jagged jumping
+  const smoothLocalPos = useMemo(() => new THREE.Vector3(), []);
+  const smoothLocalNorm = useMemo(() => new THREE.Vector3(0, 0, 1), []);
+  const wasSnappedRef = useRef(false);
 
   const prevClientRef = useRef<{ x: number; y: number } | null>(null);
   const lastSnapKeyRef = useRef<string>('');
@@ -52,8 +52,8 @@ export function DragController() {
         const dx = (e.clientX - prev.x) / Math.max(window.innerWidth, 1);
         const dy = -(e.clientY - prev.y) / Math.max(window.innerHeight, 1);
         sceneRegistry.pointerVelocity.set(
-          THREE.MathUtils.clamp(dx * 28, -2.0, 2.0),
-          THREE.MathUtils.clamp(dy * 28, -2.0, 2.0),
+          THREE.MathUtils.clamp(dx * 24, -1.8, 1.8),
+          THREE.MathUtils.clamp(dy * 24, -1.8, 1.8),
         );
       }
       prevClientRef.current = { x: e.clientX, y: e.clientY };
@@ -75,6 +75,7 @@ export function DragController() {
 
     const onPointerUp = (e: PointerEvent) => {
       prevClientRef.current = null;
+      wasSnappedRef.current = false;
       sceneRegistry.pointerVelocity.set(0, 0);
 
       const store = useStickerStore.getState();
@@ -103,6 +104,7 @@ export function DragController() {
 
     const onPointerCancel = () => {
       prevClientRef.current = null;
+      wasSnappedRef.current = false;
       sceneRegistry.pointerVelocity.set(0, 0);
       const store = useStickerStore.getState();
       if (store.dragSession) {
@@ -130,7 +132,7 @@ export function DragController() {
     const canvas = gl.domElement;
     const rect = canvas.getBoundingClientRect();
 
-    // 1. Live Drag Raycasting + Collision-Free Floating + Tacky Magnetic Partial-Stick
+    // 1. Live Drag Raycasting (smooth floating plane + calm direct-hit snap)
     if (drag && drag.hasMoved && rect.width > 0 && rect.height > 0) {
       document.body.style.cursor = 'grabbing';
 
@@ -149,18 +151,14 @@ export function DragController() {
       let proximity = 0;
 
       camera.getWorldDirection(camDir);
-      camRight.setFromMatrixColumn(camera.matrixWorld, 0).normalize();
-      camUp.setFromMatrixColumn(camera.matrixWorld, 1).normalize();
-
       modelCenter.set(0, 0, 0);
       if (modelGroup) {
         modelGroup.getWorldPosition(modelCenter);
       }
 
-      // Base floating drag plane sits safely in FRONT of the model's front hemisphere
-      // so floating stickers can NEVER slice or clip through the cat!
-      const safeFrontOffset = -(modelRadius * 0.42);
-      const planeOrigin = modelCenter.clone().addScaledVector(camDir, safeFrontOffset);
+      // Smooth front-tangent floating plane sits cleanly forward of the cat's center
+      // so floating stickers glide near the cat without ever awkwardly slicing inside it
+      const planeOrigin = modelCenter.clone().addScaledVector(camDir, -(modelRadius * 0.52));
       dragPlane.setFromNormalAndCoplanarPoint(camDir.clone().negate(), planeOrigin);
 
       if (raycaster.ray.intersectPlane(dragPlane, planeHit)) {
@@ -170,14 +168,13 @@ export function DragController() {
           planeHit.copy(modelCenter).add(offset);
         }
 
-        // Spherical collision repulsion: push floating plane cleanly outside cat's bounding volume!
+        // Gentle smooth clearance outside the cat's front sphere so floating edges don't clip
         const toHit = planeHit.clone().sub(modelCenter);
-        const minClearDist = modelRadius + drag.scale * 0.48;
-        if (toHit.length() < minClearDist) {
-          // Slide cleanly forward toward camera along -camDir until outside bounding sphere
+        const minDist = modelRadius + 0.14;
+        if (toHit.length() < minDist) {
           const radial = toHit.clone().addScaledVector(camDir, -toHit.dot(camDir));
           const r2 = radial.lengthSq();
-          const needZ = Math.sqrt(Math.max(0.01, minClearDist * minClearDist - r2));
+          const needZ = Math.sqrt(Math.max(0.01, minDist * minDist - r2));
           planeHit.copy(modelCenter).add(radial).addScaledVector(camDir, -needZ);
         }
 
@@ -189,15 +186,13 @@ export function DragController() {
         modelMesh.updateWorldMatrix(true, false);
 
         const hits = raycaster.intersectObject(modelMesh, false);
-        const directHit = hits[0];
+        const hit = hits[0];
 
-        if (directHit && directHit.face) {
-          // Directly over the cat: ~46% of the sticker is already tacked onto the curved surface,
-          // while the trailing flap stays visibly peeled back & fluttering toward drag direction!
+        if (hit && hit.face) {
           invModelMatrix.copy(modelMesh.matrixWorld).invert();
-          localPos.copy(directHit.point).applyMatrix4(invModelMatrix);
+          localPos.copy(hit.point).applyMatrix4(invModelMatrix);
 
-          localNorm.copy(directHit.face.normal).normalize();
+          localNorm.copy(hit.face.normal).normalize();
           normalMatrix.getNormalMatrix(modelMesh.matrixWorld);
           worldNorm.copy(localNorm).applyMatrix3(normalMatrix).normalize();
 
@@ -206,97 +201,47 @@ export function DragController() {
             worldNorm.negate();
           }
 
-          // Blend drag velocity into peel direction so the trailing corner naturally lags behind
-          const vx = sceneRegistry.pointerVelocity.x;
-          const vy = sceneRegistry.pointerVelocity.y;
-          const vLen = Math.hypot(vx, vy);
-          const targetPeelX = vLen > 0.08 ? -vx / vLen : 0.68;
-          const targetPeelY = vLen > 0.08 ? -vy / vLen : 0.73;
-          smoothPeelDir.current = [
-            THREE.MathUtils.damp(smoothPeelDir.current[0], targetPeelX, 7, delta),
-            THREE.MathUtils.damp(smoothPeelDir.current[1], targetPeelY, 7, delta),
-          ];
-
-          // Faster movement lifts the flap slightly more; holding still lets it settle tackier!
-          const tackyProgress = THREE.MathUtils.clamp(0.48 - Math.min(vLen * 0.14, 0.16), 0.30, 0.50);
+          // Smoothly damp hit position & normal while gliding across the curved cat
+          if (!wasSnappedRef.current) {
+            smoothLocalPos.copy(localPos);
+            smoothLocalNorm.copy(localNorm);
+            wasSnappedRef.current = true;
+          } else {
+            const alpha = 1 - Math.exp(-24 * delta);
+            smoothLocalPos.lerp(localPos, alpha);
+            smoothLocalNorm.lerp(localNorm, alpha).normalize();
+          }
 
           snapPreview = {
-            localPosition: [localPos.x, localPos.y, localPos.z],
-            localNormal: [localNorm.x, localNorm.y, localNorm.z],
-            worldPosition: [directHit.point.x, directHit.point.y, directHit.point.z],
+            localPosition: [smoothLocalPos.x, smoothLocalPos.y, smoothLocalPos.z],
+            localNormal: [smoothLocalNorm.x, smoothLocalNorm.y, smoothLocalNorm.z],
+            worldPosition: [hit.point.x, hit.point.y, hit.point.z],
             worldNormal: [worldNorm.x, worldNorm.y, worldNorm.z],
             twist: drag.twist,
             scale: drag.scale,
-            tackyProgress,
-            peelDir: [...smoothPeelDir.current],
           };
-          worldPos = [directHit.point.x, directHit.point.y, directHit.point.z];
+          worldPos = [hit.point.x, hit.point.y, hit.point.z];
           proximity = 1.0;
         } else {
-          // Not directly hitting the cat: check distance from cursor ray to cat center!
-          const closestOnRay = new THREE.Vector3();
-          raycaster.ray.closestPointToPoint(modelCenter, closestOnRay);
-          const distFromCenter = closestOnRay.distanceTo(modelCenter);
-
-          // Proximity smoothly slows down cat rotation well before contact
+          wasSnappedRef.current = false;
+          // Smoothly slow down cat rotation as sticker approaches
+          const distToCenter = Math.hypot(
+            worldPos[0] - modelCenter.x,
+            worldPos[1] - modelCenter.y,
+            worldPos[2] - modelCenter.z,
+          );
+          const inner = Math.max(PROXIMITY_INNER_RADIUS, modelRadius * 1.02);
           const outer = Math.max(PROXIMITY_OUTER_RADIUS, modelRadius * 1.95);
           proximity = THREE.MathUtils.clamp(
-            1 - (distFromCenter - modelRadius * 0.95) / Math.max(outer - modelRadius * 0.95, 0.01),
+            1 - (distToCenter - inner) / Math.max(outer - inner, 0.01),
             0,
             1,
           );
-
-          // Magnetic Tacky Catch Zone just outside the cat's edge:
-          // The edge closest to the cat catches and starts sticking FIRST while the rest peels toward cursor!
-          if (distFromCenter < modelRadius + MAGNETIC_CATCH_MARGIN) {
-            const inwardDir = modelCenter.clone().sub(closestOnRay).normalize();
-            magnetRaycaster.set(closestOnRay, inwardDir);
-            const magnetHits = magnetRaycaster.intersectObject(modelMesh, false);
-            const mHit = magnetHits[0];
-
-            if (mHit && mHit.face) {
-              const gap = mHit.distance;
-              if (gap < MAGNETIC_CATCH_MARGIN) {
-                invModelMatrix.copy(modelMesh.matrixWorld).invert();
-                localPos.copy(mHit.point).applyMatrix4(invModelMatrix);
-
-                localNorm.copy(mHit.face.normal).normalize();
-                normalMatrix.getNormalMatrix(modelMesh.matrixWorld);
-                worldNorm.copy(localNorm).applyMatrix3(normalMatrix).normalize();
-
-                // Direction from the cat's surface outward toward the user's cursor -> free flap lifts that way!
-                const pullVec = closestOnRay.clone().sub(mHit.point);
-                const pullX = pullVec.dot(camRight);
-                const pullY = pullVec.dot(camUp);
-                const pLen = Math.hypot(pullX, pullY) || 1;
-                smoothPeelDir.current = [
-                  THREE.MathUtils.damp(smoothPeelDir.current[0], pullX / pLen, 10, delta),
-                  THREE.MathUtils.damp(smoothPeelDir.current[1], pullY / pLen, 10, delta),
-                ];
-
-                // Closer to edge = more of the sticker catches (0.18 at outer rim -> 0.44 at surface)
-                const catchRatio = 1 - THREE.MathUtils.clamp(gap / MAGNETIC_CATCH_MARGIN, 0, 1);
-                const tackyProgress = 0.18 + catchRatio * 0.26;
-
-                snapPreview = {
-                  localPosition: [localPos.x, localPos.y, localPos.z],
-                  localNormal: [localNorm.x, localNorm.y, localNorm.z],
-                  worldPosition: [mHit.point.x, mHit.point.y, mHit.point.z],
-                  worldNormal: [worldNorm.x, worldNorm.y, worldNorm.z],
-                  twist: drag.twist,
-                  scale: drag.scale,
-                  tackyProgress,
-                  peelDir: [...smoothPeelDir.current],
-                };
-                proximity = Math.max(proximity, 0.85);
-              }
-            }
-          }
         }
       }
 
       const snapKey = snapPreview
-        ? `${snapPreview.localPosition[0].toFixed(3)},${snapPreview.localPosition[1].toFixed(3)},${snapPreview.localPosition[2].toFixed(3)},${snapPreview.tackyProgress.toFixed(2)},${snapPreview.peelDir[0].toFixed(2)},${snapPreview.peelDir[1].toFixed(2)}`
+        ? `${snapPreview.localPosition[0].toFixed(3)},${snapPreview.localPosition[1].toFixed(3)},${snapPreview.localPosition[2].toFixed(3)}`
         : 'none';
 
       const posChanged =
@@ -315,10 +260,11 @@ export function DragController() {
         });
       }
     } else {
+      wasSnappedRef.current = false;
       lastSnapKeyRef.current = '';
     }
 
-    // 2. Project currently selected sticker to 2D viewport pixels for Forage-style floating Remove button
+    // 2. Project currently selected sticker to 2D viewport pixels for DeletePill
     const selectedId = store.selectedStickerId;
     const hidePillWhileDragging = drag !== null && drag.hasMoved;
     if (!selectedId || hidePillWhileDragging) {
@@ -360,10 +306,10 @@ export function DragController() {
         .set(...selected.stuck.localPosition)
         .addScaledVector(
           localNorm.set(...selected.stuck.localNormal).normalize(),
-          0.16,
+          0.14,
         )
         .applyMatrix4(sceneRegistry.modelMesh.matrixWorld);
-      projVec.y += selected.scale * 0.38;
+      projVec.y += selected.scale * 0.36;
       anchorReady = true;
     }
 

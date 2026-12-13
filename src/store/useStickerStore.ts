@@ -1,7 +1,6 @@
 import { create } from 'zustand';
 import { DEFAULT_STICKERS } from '../data/defaultStickers';
 import type {
-  CatMaterialMode,
   DragSession,
   ModelAsset,
   PlacedSticker,
@@ -31,15 +30,12 @@ interface StickerState {
   selectedStickerId: string | null;
   dragSession: DragSession | null;
   activeModel: ModelAsset;
-  catMaterialMode: CatMaterialMode;
   sunlightGobo: boolean;
   nextLayerIndex: number;
   past: PlacedSticker[][];
   future: PlacedSticker[][];
   hasPlacedFirstSticker: boolean;
 
-  // Appearance toggles
-  setCatMaterialMode: (mode: CatMaterialMode) => void;
   toggleSunlightGobo: () => void;
 
   // Catalog actions
@@ -89,18 +85,15 @@ export const useStickerStore = create<StickerState>((set, get) => ({
   dragSession: null,
   activeModel: {
     id: 'clay-cat',
-    name: 'Cat',
+    name: 'Clay Cat',
     url: '/models/clay-cat.glb',
     source: 'builtin',
   },
-  catMaterialMode: 'clay',
   sunlightGobo: true,
   nextLayerIndex: 1,
   past: [],
   future: [],
   hasPlacedFirstSticker: false,
-
-  setCatMaterialMode: (mode) => set({ catMaterialMode: mode }),
 
   toggleSunlightGobo: () => set((state) => ({ sunlightGobo: !state.sunlightGobo })),
 
@@ -128,7 +121,7 @@ export const useStickerStore = create<StickerState>((set, get) => ({
   startDockDrag: (assetId, clientX, clientY, initialWorldPos = [0, -1.4, 2.0]) => {
     const asset = get().catalog.find((a) => a.id === assetId);
     if (!asset) return;
-    const twist = (Math.random() - 0.5) * 0.32;
+    const twist = (Math.random() - 0.5) * 0.28;
     set({
       selectedStickerId: null,
       dragSession: {
@@ -184,7 +177,6 @@ export const useStickerStore = create<StickerState>((set, get) => ({
     const session = state.dragSession;
     if (!session) return { action: 'cancelled' };
 
-    // Click without dragging on an existing 3D sticker -> select it cleanly
     if (session.origin === 'scene' && !session.hasMoved && session.stickerId) {
       set({
         dragSession: null,
@@ -198,7 +190,6 @@ export const useStickerStore = create<StickerState>((set, get) => ({
     const nextHistory = [...state.past.slice(-(MAX_HISTORY - 1)), snapshot];
 
     if (session.snapPreview) {
-      // Gradually lay down & stick from the live tacky partial-stick progress!
       const snap = session.snapPreview;
       if (session.origin === 'dock') {
         const id = uid('stk');
@@ -218,8 +209,6 @@ export const useStickerStore = create<StickerState>((set, get) => ({
             localPosition: snap.localPosition,
             localNormal: snap.localNormal,
             twist: snap.twist,
-            initialStickProgress: snap.tackyProgress,
-            peelDir: snap.peelDir,
           },
         };
         set({
@@ -244,8 +233,6 @@ export const useStickerStore = create<StickerState>((set, get) => ({
                   localPosition: snap.localPosition,
                   localNormal: snap.localNormal,
                   twist: snap.twist,
-                  initialStickProgress: snap.tackyProgress,
-                  peelDir: snap.peelDir,
                 },
               }
             : s,
@@ -263,7 +250,7 @@ export const useStickerStore = create<StickerState>((set, get) => ({
       }
     }
 
-    // Released far from the 3D model -> float around as wavy cloth/paper in 3D space
+    // Released outside the 3D model -> float gently as wavy cloth/paper
     const floatRot: Vec3 = [
       (Math.random() - 0.5) * 0.14,
       (Math.random() - 0.5) * 0.24,
@@ -336,9 +323,9 @@ export const useStickerStore = create<StickerState>((set, get) => ({
     const id = uid('stk');
     const floatingCount = state.placedStickers.filter((s) => s.mode === 'floating').length;
     const side = floatingCount % 2 === 0 ? -1 : 1;
-    const x = side * (1.68 + (floatingCount % 3) * 0.14);
+    const x = side * (1.72 + (floatingCount % 3) * 0.14);
     const y = 0.28 - (floatingCount % 3) * 0.26 + (Math.random() - 0.5) * 0.12;
-    const z = 0.48 + Math.random() * 0.2;
+    const z = 0.45 + Math.random() * 0.2;
 
     const created: PlacedSticker = {
       id,
@@ -349,7 +336,7 @@ export const useStickerStore = create<StickerState>((set, get) => ({
       settledAt: performance.now(),
       floating: {
         position: [x, y, z],
-        rotation: [(Math.random() - 0.5) * 0.14, -side * 0.24, (Math.random() - 0.5) * 0.26],
+        rotation: [(Math.random() - 0.5) * 0.14, -side * 0.22, (Math.random() - 0.5) * 0.24],
         phase: Math.random() * Math.PI * 2,
       },
     };

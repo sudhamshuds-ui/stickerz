@@ -7,37 +7,59 @@ export interface SelectedAnchor {
   stickerId: string | null;
 }
 
+export interface OutlinePayload {
+  state: 'off' | 'hover' | 'selected';
+  d: string;
+  viewBox: string;
+}
+
+export interface StickerVisualEntry {
+  id: string;
+  mesh: THREE.Mesh;
+  texture: THREE.Texture;
+  kind: 'floating' | 'stuck';
+  phase: number;
+  getWaveUniforms?: () => { waveStrength: number; dragVel: THREE.Vector2 };
+}
+
 type AnchorListener = (anchor: SelectedAnchor) => void;
+type OutlineListener = (payload: OutlinePayload) => void;
 
 const anchorListeners = new Set<AnchorListener>();
+const outlineListeners = new Set<OutlineListener>();
 
 /**
  * High-frequency mutable registry shared between R3F's 60fps render loop
- * and lightweight DOM overlays (Delete pill, continuous dock-to-3D drag).
- * Keeps React re-renders at zero during 60fps camera/model/drag motion.
+ * and lightweight DOM overlays (Forage SVG silhouette outline, DeletePill, dock drag).
+ * Keeps React re-renders at zero during 60fps interaction and camera movement.
  */
 export const sceneRegistry = {
   modelGroup: null as THREE.Group | null,
   modelMesh: null as THREE.Mesh | null,
-  modelBoundingRadius: 1.45,
+  modelBoundingRadius: 1.38,
   camera: null as THREE.Camera | null,
   canvasEl: null as HTMLCanvasElement | null,
 
-  // Live pointer tracking in viewport client coordinates for continuous dock-to-3D drag
   pointerClientX: 0,
   pointerClientY: 0,
   pointerVelocity: new THREE.Vector2(0, 0),
 
-  // Live 3D mesh references for floating stickers so screen projection tracks their exact bobbing pos
+  hoveredStickerId: null as string | null,
   stickerObjects: new Map<string, THREE.Object3D>(),
+  stickerVisuals: new Map<string, StickerVisualEntry>(),
 
-  // Projected 2D anchor for the currently selected sticker (drives DeletePill)
   selectedAnchor: {
     x: 0,
     y: 0,
     visible: false,
     stickerId: null,
   } as SelectedAnchor,
+
+  outlineState: {
+    state: 'off',
+    d: '',
+    viewBox: '0 0 320 200',
+  } as OutlinePayload,
 
   subscribeAnchor(fn: AnchorListener): () => void {
     anchorListeners.add(fn);
@@ -51,6 +73,21 @@ export const sceneRegistry = {
     this.selectedAnchor = anchor;
     for (const fn of anchorListeners) {
       fn(anchor);
+    }
+  },
+
+  subscribeOutline(fn: OutlineListener): () => void {
+    outlineListeners.add(fn);
+    fn(this.outlineState);
+    return () => {
+      outlineListeners.delete(fn);
+    };
+  },
+
+  emitOutline(payload: OutlinePayload) {
+    this.outlineState = payload;
+    for (const fn of outlineListeners) {
+      fn(payload);
     }
   },
 };

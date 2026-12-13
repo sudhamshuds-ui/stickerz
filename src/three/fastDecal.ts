@@ -1,11 +1,10 @@
 import * as THREE from 'three';
 import { DecalGeometry } from 'three/examples/jsm/geometries/DecalGeometry.js';
-import { STICKER_PAD_SCALE } from './stickerShaders';
 
 interface SpatialMeshCache {
   sourceMesh: THREE.Mesh;
-  /** Flat array of [cx, cy, cz, r] per triangle in local space */
-  triBounds: Float32Array;
+  /** Flat array of [cx, cy, cz, r, nx, ny, nz] per triangle in local space */
+  triData: Float32Array;
   triCount: number;
   positions: Float32Array;
   normals: Float32Array;
@@ -28,7 +27,7 @@ function getSpatialCache(mesh: THREE.Mesh): SpatialMeshCache {
 
   const indexAttr = geo.index;
   const triCount = indexAttr ? indexAttr.count / 3 : posAttr.count / 3;
-  const triBounds = new Float32Array(triCount * 4);
+  const triData = new Float32Array(triCount * 7);
 
   const positions = posAttr.array as Float32Array;
   const normals = normAttr.array as Float32Array;
@@ -52,15 +51,30 @@ function getSpatialCache(mesh: THREE.Mesh): SpatialMeshCache {
     const d2 = Math.hypot(x2 - cx, y2 - cy, z2 - cz);
     const r = Math.max(d0, d1, d2);
 
-    triBounds[t * 4] = cx;
-    triBounds[t * 4 + 1] = cy;
-    triBounds[t * 4 + 2] = cz;
-    triBounds[t * 4 + 3] = r;
+    // Geometric face normal for crisp grazing-angle & back-face rejection
+    const ux = x1 - x0, uy = y1 - y0, uz = z1 - z0;
+    const vx = x2 - x0, vy = y2 - y0, vz = z2 - z0;
+    let fnx = uy * vz - uz * vy;
+    let fny = uz * vx - ux * vz;
+    let fnz = ux * vy - uy * vx;
+    const fLen = Math.hypot(fnx, fny, fnz) || 1;
+    fnx /= fLen;
+    fny /= fLen;
+    fnz /= fLen;
+
+    const base = t * 7;
+    triData[base] = cx;
+    triData[base + 1] = cy;
+    triData[base + 2] = cz;
+    triData[base + 3] = r;
+    triData[base + 4] = fnx;
+    triData[base + 5] = fny;
+    triData[base + 6] = fnz;
   }
 
   const entry: SpatialMeshCache = {
     sourceMesh: mesh,
-    triBounds,
+    triData,
     triCount,
     positions,
     normals,
@@ -89,9 +103,11 @@ export function computeDecalOrientation(
 }
 
 /**
- * Builds a surface-conforming DecalGeometry in < 0.2ms by spatially culling triangles
- * outside the decal's bounding sphere before running Three.js DecalGeometry clipping.
- * Works on our Blender cat AND any future user-uploaded GLB/OBJ/STL mesh!
+ * Builds a clean surface-conforming DecalGeometry in < 0.2ms:
+ *  - Filters by bounding sphere AND geometric face-normal alignment (dot >= 0.34)
+ *    to completely prevent UV streaking on grazing curves (like the cat's tail!)
+ *    and back-side bleed-through on thin appendages!
+ *  - Tight surface-local slab depth prevents decals on the body from jumping onto the tail.
  */
 export function buildFastStickerDecal(
   targetMesh: THREE.Mesh,
@@ -104,35 +120,45 @@ export function buildFastStickerDecal(
 ): THREE.BufferGeometry {
   const cache = getSpatialCache(targetMesh);
 
-  // Include UV halo pad scale so the die-cut glow & dotted outline wrap smoothly around the sticker
-  const visualW = scale * Math.min(Math.max(aspect, 0.55), 1.75);
-  const visualH = scale;
-  const projW = visualW * STICKER_PAD_SCALE;
-  const projH = visualH * STICKER_PAD_SCALE;
-  const projDepth = Math.max(0.42, scale * 0.72);
+  const projW = scale * Math.min(Math.max(aspect, 0.55), 1.75);
+  const projH = scale;
+  const projDepth = Math.min(0.32, Math.max(0.22, scale * 0.44));
 
-  const searchRadius = Math.hypot(projW * 0.5, projH * 0.5, projDepth * 0.5) * 1.15;
+  const searchRadius = Math.hypot(projW * 0.5, projH * 0.5, projDepth * 0.5) * 1.12;
 
   const px = localPos.x;
   const py = localPos.y;
   const pz = localPos.z;
+  const nUnit = localNormal.clone().normalize();
+  const nx = nUnit.x;
+  const ny = nUnit.y;
+  const nz = nUnit.z;
 
   const subPos: number[] = [];
   const subNorm: number[] = [];
 
-  const { triBounds, triCount, positions, normals, indices } = cache;
+  const { triData, triCount, positions, normals, indices } = cache;
 
   for (let t = 0; t < triCount; t++) {
-    const cx = triBounds[t * 4];
-    const cy = triBounds[t * 4 + 1];
-    const cz = triBounds[t * 4 + 2];
-    const r = triBounds[t * 4 + 3];
+    const base = t * 7;
+    const cx = triData[base];
+    const cy = triData[base + 1];
+    const cz = triData[base + 2];
+    const r = triData[base + 3];
 
     const dx = cx - px;
     const dy = cy - py;
     const dz = cz - pz;
     const maxD = searchRadius + r;
     if (dx * dx + dy * dy + dz * dz > maxD * maxD) continue;
+
+    // Reject perpendicular grazing surfaces & back-facing geometry (fixes tail streaking/bleed!)
+    const dotN = triData[base + 4] * nx + triData[base + 5] * ny + triData[base + 6] * nz;
+    if (dotN < 0.34) continue;
+
+    // Reject triangles outside a tight local slab along the surface normal
+    const planeDist = dx * nx + dy * ny + dz * nz;
+    if (planeDist < -projDepth * 0.62 || planeDist > projDepth * 0.55) continue;
 
     const i0 = indices ? indices[t * 3] : t * 3;
     const i1 = indices ? indices[t * 3 + 1] : t * 3 + 1;
@@ -154,17 +180,15 @@ export function buildFastStickerDecal(
   subGeo.setAttribute('position', new THREE.Float32BufferAttribute(subPos, 3));
   subGeo.setAttribute('normal', new THREE.Float32BufferAttribute(subNorm, 3));
 
-  // Identity proxy mesh because localPos & localNormal are already in targetMesh's local space!
   const proxyMesh = new THREE.Mesh(subGeo);
   proxyMesh.updateMatrixWorld(true);
 
-  const orientation = computeDecalOrientation(localNormal, twist);
+  const orientation = computeDecalOrientation(nUnit, twist);
   const size = new THREE.Vector3(projW, projH, projDepth);
 
   const decalGeo = new DecalGeometry(proxyMesh, localPos, orientation, size);
   subGeo.dispose();
 
-  // Gently offset vertices outward along their vertex normals so stuck vinyl sits cleanly above clay
   if (surfaceLift > 0) {
     const dPos = decalGeo.attributes.position;
     const dNorm = decalGeo.attributes.normal;

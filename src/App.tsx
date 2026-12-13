@@ -4,6 +4,7 @@ import { SceneCanvas } from './three/SceneCanvas';
 import { TopBar } from './components/TopBar';
 import { StickerDock } from './components/StickerDock';
 import { DeletePill } from './components/DeletePill';
+import { StickerOutlineOverlay } from './components/StickerOutlineOverlay';
 import { useStickerStore } from './store/useStickerStore';
 
 export function App() {
@@ -54,8 +55,9 @@ export function App() {
   }, []);
 
   return (
-    <main className="relative h-full w-full overflow-hidden bg-[#e8e8e5]">
+    <main className="relative h-full w-full overflow-hidden bg-[#dfdcd4]">
       <SceneCanvas />
+      <StickerOutlineOverlay />
       <TopBar />
       <DeletePill />
       <StickerDock />

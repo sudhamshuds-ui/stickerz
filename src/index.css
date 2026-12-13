@@ -4,7 +4,7 @@
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
   --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
-  --studio-bg: #e8e8e5;
+  --studio-bg: #dfdcd4;
   --font-sans: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-mono: "Space Mono", ui-monospace, SFMono-Regular, monospace;
 }
@@ -127,6 +127,76 @@ canvas {
   }
 }
 
+/* Forage-exact SVG silhouette highlight overlay (hover & selected states) */
+.forage-outline {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  overflow: visible;
+  z-index: 15;
+  transition: opacity 120ms ease;
+}
+
+.forage-outline[data-state="off"] {
+  opacity: 0;
+}
+
+.forage-outline[data-state="hover"],
+.forage-outline[data-state="selected"] {
+  opacity: 1;
+}
+
+.forage-outline-fill {
+  fill: rgba(255, 255, 255, 0.16);
+  stroke: none;
+}
+
+.forage-outline-shade,
+.forage-outline-dash {
+  fill: none;
+  vector-effect: non-scaling-stroke;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  stroke-dasharray: 5 5;
+}
+
+.forage-outline-shade {
+  stroke: rgba(31, 30, 28, 0.24);
+  stroke-width: 2.6px;
+}
+
+.forage-outline-dash {
+  stroke: #ffffff;
+  stroke-width: 1.6px;
+}
+
+.forage-outline[data-state="selected"] .forage-outline-fill {
+  animation: 1.6s ease-in-out infinite forage-veil;
+}
+
+.forage-outline[data-state="selected"] .forage-outline-shade,
+.forage-outline[data-state="selected"] .forage-outline-dash {
+  animation: 0.9s linear infinite forage-march;
+}
+
+@keyframes forage-march {
+  to {
+    stroke-dashoffset: -10px;
+  }
+}
+
+@keyframes forage-veil {
+  0%,
+  100% {
+    fill: rgba(255, 255, 255, 0.08);
+  }
+  50% {
+    fill: rgba(255, 255, 255, 0.26);
+  }
+}
+
 /* Reduced motion: keep gentle opacity/color comprehension cues, drop transform slides */
 @media (prefers-reduced-motion: reduce) {
   .pressable:active,
@@ -137,5 +207,10 @@ canvas {
   .studio-tooltip[data-starting-style],
   .studio-tooltip[data-ending-style] {
     transform: none;
+  }
+  .forage-outline[data-state="selected"] .forage-outline-fill,
+  .forage-outline[data-state="selected"] .forage-outline-shade,
+  .forage-outline[data-state="selected"] .forage-outline-dash {
+    animation: none;
   }
 }

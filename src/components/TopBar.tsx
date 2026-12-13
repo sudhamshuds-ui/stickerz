@@ -1,20 +1,19 @@
 import { Tooltip } from '@base-ui/react/tooltip';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
-import { RotateCcw, Sparkles, Sun, Trash } from 'lucide-react';
+import { RotateCcw, Sun, Trash } from 'lucide-react';
 import clsx from 'clsx';
 import { toast } from 'sonner';
 import { useStickerStore } from '../store/useStickerStore';
 
 /**
  * Minimal Apple-translucent studio top bar:
- *  - Brand mark + 2-segment Material switcher (White Clay | Aura Glass) + Sunlight Gobo toggle
- *  - Quiet first-time onboarding cue that fades away once first sticker is placed
- *  - Subtle stuck counter + Undo & Clear actions with instant-subsequent Base UI tooltips
+ *  - Brand mark + Clay Cat pill + Sunlight Gobo toggle
+ *  - Quiet first-time hint that fades out once the first sticker is placed
+ *  - Contextual stuck counter + Undo & Clear buttons
  */
 export function TopBar() {
   const prefersReducedMotion = useReducedMotion();
-  const catMaterialMode = useStickerStore((s) => s.catMaterialMode);
-  const setCatMaterialMode = useStickerStore((s) => s.setCatMaterialMode);
+  const activeModel = useStickerStore((s) => s.activeModel);
   const sunlightGobo = useStickerStore((s) => s.sunlightGobo);
   const toggleSunlightGobo = useStickerStore((s) => s.toggleSunlightGobo);
   const placedCount = useStickerStore((s) => s.placedStickers.length);
@@ -40,50 +39,15 @@ export function TopBar() {
   return (
     <Tooltip.Provider delay={450} closeDelay={0}>
       <header className="pointer-events-none fixed inset-x-0 top-0 z-20 flex items-center justify-between px-5 py-4">
-        {/* Left: Brand, Material Switcher (White Clay / Aura Glass), and Sunlight Gobo Toggle */}
-        <div className="pointer-events-auto flex items-center gap-2.5">
+        {/* Left: Brand, Model Pill & Sunlight Gobo Toggle */}
+        <div className="pointer-events-auto flex items-center gap-2">
           <span className="text-[15px] font-semibold tracking-[-0.03em] text-neutral-900">
             stickerz
           </span>
+          <span className="surface-glass-chip rounded-full px-2.5 py-1 font-mono text-[11px] text-neutral-600">
+            {activeModel.name}
+          </span>
 
-          {/* Apple-style translucent segmented control for Cat Material */}
-          <div
-            role="radiogroup"
-            aria-label="Cat material finish"
-            className="surface-glass-chip relative flex h-8 items-center rounded-full p-0.5 text-[12px] font-medium"
-          >
-            <button
-              type="button"
-              role="radio"
-              aria-checked={catMaterialMode === 'clay'}
-              onClick={() => setCatMaterialMode('clay')}
-              className={clsx(
-                'pressable relative z-10 flex h-7 cursor-pointer items-center rounded-full px-2.5 transition-colors duration-150',
-                catMaterialMode === 'clay'
-                  ? 'bg-neutral-900 text-white shadow-xs'
-                  : 'text-neutral-600 hover:text-neutral-900',
-              )}
-            >
-              White Clay
-            </button>
-            <button
-              type="button"
-              role="radio"
-              aria-checked={catMaterialMode === 'glass'}
-              onClick={() => setCatMaterialMode('glass')}
-              className={clsx(
-                'pressable relative z-10 flex h-7 cursor-pointer items-center gap-1 rounded-full px-2.5 transition-colors duration-150',
-                catMaterialMode === 'glass'
-                  ? 'bg-neutral-900 text-white shadow-xs'
-                  : 'text-neutral-600 hover:text-neutral-900',
-              )}
-            >
-              <Sparkles className="h-3 w-3" />
-              <span>Aura Glass</span>
-            </button>
-          </div>
-
-          {/* Sunlight Gobo Toggle */}
           <Tooltip.Root>
             <Tooltip.Trigger
               render={
@@ -113,8 +77,8 @@ export function TopBar() {
           </Tooltip.Root>
         </div>
 
-        {/* Center: Quiet onboarding cue that fades out cleanly once first sticker is placed */}
-        <div className="pointer-events-none hidden lg:block">
+        {/* Center: Quiet onboarding cue that fades away after first placement */}
+        <div className="pointer-events-none hidden md:block">
           <AnimatePresence>
             {!hasPlacedFirstSticker && (
               <motion.p
@@ -137,7 +101,7 @@ export function TopBar() {
                 transition={{ duration: 0.2, ease: [0.23, 1, 0.32, 1] }}
                 className="surface-glass-chip rounded-full px-3.5 py-1.5 text-[12px] tracking-[-0.01em] text-neutral-600"
               >
-                Drag a sticker close to the cat to feel it catch &amp; stick
+                Drag a sticker onto the cat — or drop in space to float
               </motion.p>
             )}
           </AnimatePresence>
