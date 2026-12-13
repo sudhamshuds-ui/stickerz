@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { DEFAULT_STICKERS } from '../data/defaultStickers';
+import { sceneRegistry } from '../three/sceneRegistry';
 import type {
   DragSession,
   ModelAsset,
@@ -7,12 +8,23 @@ import type {
   SnapPreview,
   StickerAsset,
   Vec3,
+  Vec4,
 } from '../types/stickers';
 
 const MAX_HISTORY = 40;
 
 function uid(prefix: string): string {
   return `${prefix}_${Math.random().toString(36).slice(2, 9)}_${Date.now().toString(36)}`;
+}
+
+/** Generates a distinct cloth-wave seed: [phase, freqMult, speedMult, waveAngleRad] */
+export function randomWaveSeed(): Vec4 {
+  return [
+    Math.random() * Math.PI * 2,
+    0.78 + Math.random() * 0.5,
+    0.76 + Math.random() * 0.5,
+    Math.random() * Math.PI * 2,
+  ];
 }
 
 function fisherYates<T>(items: T[]): T[] {
@@ -34,19 +46,13 @@ interface StickerState {
   nextLayerIndex: number;
   past: PlacedSticker[][];
   future: PlacedSticker[][];
-  hasPlacedFirstSticker: boolean;
 
-  toggleSunlightGobo: () => void;
-
-  // Catalog actions
   shuffleCatalog: () => void;
   addUserStickerAsset: (asset: Omit<StickerAsset, 'source'>) => void;
   setActiveModel: (model: ModelAsset) => void;
 
-  // Selection (stickers ONLY — never selects the 3D model)
   selectSticker: (id: string | null) => void;
 
-  // Drag lifecycle
   startDockDrag: (
     assetId: string,
     clientX: number,
@@ -59,19 +65,15 @@ interface StickerState {
     clientY: number,
     initialWorldPos: Vec3,
   ) => void;
-  updateDrag: (patch: {
-    worldPosition?: Vec3;
-    snapPreview?: SnapPreview | null;
-    proximity?: number;
-    hasMoved?: boolean;
-  }) => void;
-  commitDrag: () => { action: 'stuck' | 'floated' | 'selected' | 'cancelled'; stickerId?: string };
+  markDragMoved: () => void;
+  commitDrag: (
+    finalWorldPos: Vec3,
+    finalSnap: SnapPreview | null,
+  ) => { action: 'stuck' | 'floated' | 'selected' | 'cancelled'; stickerId?: string };
   cancelDrag: () => void;
 
-  // Click-to-spawn floating sticker from dock
   spawnFloatingFromDock: (assetId: string) => string;
 
-  // Deletion & History
   deleteSticker: (id: string) => PlacedSticker | null;
   clearAllStickers: () => void;
   undo: () => boolean;
@@ -93,9 +95,6 @@ export const useStickerStore = create<StickerState>((set, get) => ({
   nextLayerIndex: 1,
   past: [],
   future: [],
-  hasPlacedFirstSticker: false,
-
-  toggleSunlightGobo: () => set((state) => ({ sunlightGobo: !state.sunlightGobo })),
 
   shuffleCatalog: () =>
     set((state) => ({
@@ -116,11 +115,15 @@ export const useStickerStore = create<StickerState>((set, get) => ({
       selectedStickerId: null,
     })),
 
-  selectSticker: (id) => set({ selectedStickerId: id }),
+  selectSticker: (id) => {
+    if (id !== null) sceneRegistry.markInteraction();
+    set({ selectedStickerId: id });
+  },
 
-  startDockDrag: (assetId, clientX, clientY, initialWorldPos = [0, -1.4, 2.0]) => {
+  startDockDrag: (assetId, clientX, clientY, initialWorldPos = [0, -1.6, 2.2]) => {
     const asset = get().catalog.find((a) => a.id === assetId);
     if (!asset) return;
+    sceneRegistry.markInteraction();
     const twist = (Math.random() - 0.5) * 0.28;
     set({
       selectedStickerId: null,
@@ -131,6 +134,7 @@ export const useStickerStore = create<StickerState>((set, get) => ({
         worldPosition: initialWorldPos,
         twist,
         scale: asset.defaultScale,
+        waveSeed: randomWaveSeed(),
         snapPreview: null,
         proximity: 0,
         startClientX: clientX,
@@ -143,6 +147,7 @@ export const useStickerStore = create<StickerState>((set, get) => ({
   startSceneDrag: (stickerId, clientX, clientY, initialWorldPos) => {
     const existing = get().placedStickers.find((s) => s.id === stickerId);
     if (!existing) return;
+    sceneRegistry.markInteraction();
     set({
       selectedStickerId: stickerId,
       dragSession: {
@@ -150,8 +155,9 @@ export const useStickerStore = create<StickerState>((set, get) => ({
         assetId: existing.assetId,
         stickerId: existing.id,
         worldPosition: initialWorldPos,
-        twist: existing.stuck?.twist ?? existing.floating.rotation[2],
+        twist: existing.stuck?.twist ?? existing.floating.twist,
         scale: existing.scale,
+        waveSeed: existing.floating.waveSeed,
         snapPreview: null,
         proximity: existing.mode === 'stuck' ? 1 : 0,
         startClientX: clientX,
@@ -161,21 +167,24 @@ export const useStickerStore = create<StickerState>((set, get) => ({
     });
   },
 
-  updateDrag: (patch) =>
+  markDragMoved: () =>
     set((state) => {
-      if (!state.dragSession) return state;
+      if (!state.dragSession || state.dragSession.hasMoved) return state;
+      sceneRegistry.markInteraction();
       return {
         dragSession: {
           ...state.dragSession,
-          ...patch,
+          hasMoved: true,
         },
       };
     }),
 
-  commitDrag: () => {
+  commitDrag: (finalWorldPos, finalSnap) => {
     const state = get();
     const session = state.dragSession;
     if (!session) return { action: 'cancelled' };
+
+    sceneRegistry.markInteraction();
 
     if (session.origin === 'scene' && !session.hasMoved && session.stickerId) {
       set({
@@ -189,8 +198,7 @@ export const useStickerStore = create<StickerState>((set, get) => ({
     const snapshot = state.placedStickers;
     const nextHistory = [...state.past.slice(-(MAX_HISTORY - 1)), snapshot];
 
-    if (session.snapPreview) {
-      const snap = session.snapPreview;
+    if (finalSnap) {
       if (session.origin === 'dock') {
         const id = uid('stk');
         const created: PlacedSticker = {
@@ -201,14 +209,14 @@ export const useStickerStore = create<StickerState>((set, get) => ({
           layerIndex: state.nextLayerIndex,
           settledAt: now,
           floating: {
-            position: snap.worldPosition,
-            rotation: [0, 0, snap.twist],
-            phase: Math.random() * Math.PI * 2,
+            position: finalSnap.worldPosition,
+            twist: finalSnap.twist,
+            waveSeed: session.waveSeed,
           },
           stuck: {
-            localPosition: snap.localPosition,
-            localNormal: snap.localNormal,
-            twist: snap.twist,
+            localPosition: finalSnap.localPosition,
+            localNormal: finalSnap.localNormal,
+            twist: finalSnap.twist,
           },
         };
         set({
@@ -218,7 +226,6 @@ export const useStickerStore = create<StickerState>((set, get) => ({
           selectedStickerId: null,
           past: nextHistory,
           future: [],
-          hasPlacedFirstSticker: true,
         });
         return { action: 'stuck', stickerId: id };
       } else if (session.stickerId) {
@@ -230,9 +237,9 @@ export const useStickerStore = create<StickerState>((set, get) => ({
                 layerIndex: state.nextLayerIndex,
                 settledAt: now,
                 stuck: {
-                  localPosition: snap.localPosition,
-                  localNormal: snap.localNormal,
-                  twist: snap.twist,
+                  localPosition: finalSnap.localPosition,
+                  localNormal: finalSnap.localNormal,
+                  twist: finalSnap.twist,
                 },
               }
             : s,
@@ -244,19 +251,12 @@ export const useStickerStore = create<StickerState>((set, get) => ({
           selectedStickerId: session.stickerId,
           past: nextHistory,
           future: [],
-          hasPlacedFirstSticker: true,
         });
         return { action: 'stuck', stickerId: session.stickerId };
       }
     }
 
-    // Released outside the 3D model -> float gently as wavy cloth/paper
-    const floatRot: Vec3 = [
-      (Math.random() - 0.5) * 0.14,
-      (Math.random() - 0.5) * 0.24,
-      session.twist,
-    ];
-
+    // Released outside the 3D model -> float gently as camera-facing wavy cloth/paper
     if (session.origin === 'dock') {
       const id = uid('stk');
       const created: PlacedSticker = {
@@ -267,9 +267,9 @@ export const useStickerStore = create<StickerState>((set, get) => ({
         layerIndex: state.nextLayerIndex,
         settledAt: now,
         floating: {
-          position: session.worldPosition,
-          rotation: floatRot,
-          phase: Math.random() * Math.PI * 2,
+          position: finalWorldPos,
+          twist: session.twist,
+          waveSeed: session.waveSeed,
         },
       };
       set({
@@ -279,7 +279,6 @@ export const useStickerStore = create<StickerState>((set, get) => ({
         selectedStickerId: id,
         past: nextHistory,
         future: [],
-        hasPlacedFirstSticker: true,
       });
       return { action: 'floated', stickerId: id };
     }
@@ -293,8 +292,8 @@ export const useStickerStore = create<StickerState>((set, get) => ({
               settledAt: now,
               floating: {
                 ...s.floating,
-                position: session.worldPosition,
-                rotation: floatRot,
+                position: finalWorldPos,
+                twist: session.twist,
               },
               stuck: undefined,
             }
@@ -306,7 +305,6 @@ export const useStickerStore = create<StickerState>((set, get) => ({
         selectedStickerId: session.stickerId,
         past: nextHistory,
         future: [],
-        hasPlacedFirstSticker: true,
       });
       return { action: 'floated', stickerId: session.stickerId };
     }
@@ -321,11 +319,13 @@ export const useStickerStore = create<StickerState>((set, get) => ({
     const state = get();
     const asset = state.catalog.find((a) => a.id === assetId);
     const id = uid('stk');
+    sceneRegistry.markInteraction();
+
     const floatingCount = state.placedStickers.filter((s) => s.mode === 'floating').length;
     const side = floatingCount % 2 === 0 ? -1 : 1;
-    const x = side * (1.72 + (floatingCount % 3) * 0.14);
-    const y = 0.28 - (floatingCount % 3) * 0.26 + (Math.random() - 0.5) * 0.12;
-    const z = 0.45 + Math.random() * 0.2;
+    const x = side * (2.05 + (floatingCount % 3) * 0.24);
+    const y = 0.35 - (floatingCount % 3) * 0.36 + (Math.random() - 0.5) * 0.16;
+    const z = 0.25 + (Math.random() - 0.5) * 0.4;
 
     const created: PlacedSticker = {
       id,
@@ -336,8 +336,8 @@ export const useStickerStore = create<StickerState>((set, get) => ({
       settledAt: performance.now(),
       floating: {
         position: [x, y, z],
-        rotation: [(Math.random() - 0.5) * 0.14, -side * 0.22, (Math.random() - 0.5) * 0.24],
-        phase: Math.random() * Math.PI * 2,
+        twist: (Math.random() - 0.5) * 0.26,
+        waveSeed: randomWaveSeed(),
       },
     };
 
@@ -347,7 +347,6 @@ export const useStickerStore = create<StickerState>((set, get) => ({
       selectedStickerId: id,
       past: [...state.past.slice(-(MAX_HISTORY - 1)), state.placedStickers],
       future: [],
-      hasPlacedFirstSticker: true,
     });
     return id;
   },
@@ -356,6 +355,7 @@ export const useStickerStore = create<StickerState>((set, get) => ({
     const state = get();
     const target = state.placedStickers.find((s) => s.id === id) ?? null;
     if (!target) return null;
+    sceneRegistry.markInteraction();
     set({
       placedStickers: state.placedStickers.filter((s) => s.id !== id),
       selectedStickerId: state.selectedStickerId === id ? null : state.selectedStickerId,
@@ -368,6 +368,7 @@ export const useStickerStore = create<StickerState>((set, get) => ({
   clearAllStickers: () => {
     const state = get();
     if (state.placedStickers.length === 0) return;
+    sceneRegistry.markInteraction();
     set({
       placedStickers: [],
       selectedStickerId: null,

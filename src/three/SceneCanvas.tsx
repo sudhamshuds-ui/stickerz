@@ -3,15 +3,14 @@ import { Canvas } from '@react-three/fiber';
 import { OrbitControls } from '@react-three/drei';
 import { useStickerStore } from '../store/useStickerStore';
 import { ClayModelStage } from './ClayModelStage';
-import { DockDragClothPreview, FloatingStickerMesh } from './FloatingStickerMesh';
-import { DragController } from './DragController';
+import { FloatingStickerMesh } from './FloatingStickerMesh';
+import { DragStickerRig } from './DragStickerRig';
 import { StickerOutlineCapturer } from './StickerOutlineCapturer';
+import { sceneRegistry } from './sceneRegistry';
 
 /**
- * Clean, flat warm-stone (#DFDCD4) studio stage matching the Rapture reference:
- *  - Crisp uniform background with zero floor shadows or wall blotches
- *  - Bright dappled sunlight gobos projected cleanly onto the ultra-smooth white clay cat & stickers
- *  - Sticker-only Forage SVG silhouette highlighting (3D cat is never selected)
+ * Clean flat warm-stone (#DFDCD4) studio stage with zoomed-out airy default framing,
+ * imperative zero-jitter sticker sticking rig, and camera-facing floating stickers.
  */
 export function SceneCanvas() {
   const activeModel = useStickerStore((s) => s.activeModel);
@@ -34,7 +33,7 @@ export function SceneCanvas() {
       <Canvas
         shadows={false}
         dpr={[1, 2]}
-        camera={{ position: [0, 0.3, 4.75], fov: 36, near: 0.1, far: 50 }}
+        camera={{ position: [0, 0.35, 6.85], fov: 36, near: 0.1, far: 50 }}
         gl={{
           antialias: true,
           alpha: false,
@@ -44,15 +43,14 @@ export function SceneCanvas() {
           selectSticker(null);
         }}
       >
-        {/* Clean flat warm-stone studio background matching Image 5 reference */}
         <color attach="background" args={['#dfdcd4']} />
 
-        {/* Ultra-smooth rounded White Clay cat + stuck surface-conforming stickers */}
+        {/* Ultra-smooth rounded White Clay cat + stuck surface-conforming decals */}
         <Suspense fallback={null}>
           <ClayModelStage modelUrl={activeModel.url} />
         </Suspense>
 
-        {/* Floating cloth/paper wavy stickers in 3D space */}
+        {/* Camera-facing floating cloth/paper wavy stickers with unique wave seeds */}
         {floatingStickers.map((sticker) => {
           const asset = assetMap.get(sticker.assetId);
           if (!asset) return null;
@@ -65,16 +63,13 @@ export function SceneCanvas() {
           );
         })}
 
-        {/* Smooth floating cloth preview while dragging a new sticker from the dock */}
-        <DockDragClothPreview />
+        {/* 100% Imperative 60fps Drag & Stick Rig (hovering decal + soft contact shadow) */}
+        <DragStickerRig />
 
-        {/* Calm collision-free 3D drag + direct-hit snap + DeletePill screen projector */}
-        <DragController />
-
-        {/* Offscreen silhouette capturer feeding the Forage-exact SVG dashed highlight overlay */}
+        {/* Zero-jitter sub-pixel vector contour projector for Forage SVG highlight */}
         <StickerOutlineCapturer />
 
-        {/* OrbitControls locked during sticker drag so orbiting never fights sticking */}
+        {/* OrbitControls locked during sticker drag; pauses idle cat rotation while interacting */}
         <OrbitControls
           makeDefault
           enabled={!isDragging}
@@ -83,10 +78,18 @@ export function SceneCanvas() {
           dampingFactor={0.07}
           rotateSpeed={0.7}
           zoomSpeed={0.75}
-          minDistance={2.85}
-          maxDistance={7.6}
+          minDistance={2.8}
+          maxDistance={10.5}
           minPolarAngle={0.25}
           maxPolarAngle={Math.PI - 0.25}
+          onStart={() => {
+            sceneRegistry.isOrbiting = true;
+            sceneRegistry.markInteraction();
+          }}
+          onEnd={() => {
+            sceneRegistry.isOrbiting = false;
+            sceneRegistry.markInteraction();
+          }}
         />
       </Canvas>
     </div>

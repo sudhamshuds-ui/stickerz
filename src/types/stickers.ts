@@ -1,4 +1,5 @@
 export type Vec3 = [number, number, number];
+export type Vec4 = [number, number, number, number];
 
 export interface StickerAsset {
   id: string;
@@ -23,10 +24,10 @@ export interface StuckPlacement {
 export interface FloatingPlacement {
   /** World-space anchor position where the wavy sticker drifts */
   position: Vec3;
-  /** Base Euler orientation [x, y, z] in world space */
-  rotation: Vec3;
-  /** Deterministic wave phase offset so stickers ripple out of sync */
-  phase: number;
+  /** Base in-plane roll twist (radians) — floating stickers always face the camera */
+  twist: number;
+  /** Unique per-sticker cloth-wave seed: [phase, freqMult, speedMult, waveAngleRad] */
+  waveSeed: Vec4;
 }
 
 export interface PlacedSticker {
@@ -63,9 +64,11 @@ export interface DragSession {
   twist: number;
   /** Physical scale of the dragged sticker */
   scale: number;
+  /** Unique cloth-wave seed for this drag session */
+  waveSeed: Vec4;
   /** Non-null when pointer ray is smoothly over the 3D model surface */
   snapPreview: SnapPreview | null;
-  /** 0 = far away, 1 = right next to / over the 3D model (smoothly stops rotation) */
+  /** 0 = far away, 1 = right next to / over the 3D model */
   proximity: number;
   /** Pointer started position (px) to distinguish click-select vs drag */
   startClientX: number;

@@ -102,9 +102,12 @@ export function StickerDock() {
 
   return (
     <Tooltip.Provider delay={450} closeDelay={0}>
-      <div className="pointer-events-none fixed inset-x-0 bottom-0 z-20 flex justify-center px-3 pb-[max(1rem,env(safe-area-inset-bottom))]">
+      <div className="pointer-events-none fixed inset-x-0 bottom-0 z-20 flex justify-center px-3 pb-[max(2.5rem,calc(env(safe-area-inset-bottom)+1.75rem))]">
         <div
           id="sticker-dock-surface"
+          onPointerEnter={() => sceneRegistry.markInteraction()}
+          onPointerMove={() => sceneRegistry.markInteraction()}
+          onWheel={() => sceneRegistry.markInteraction()}
           className={clsx(
             'surface-glass pointer-events-auto relative flex w-full max-w-[740px] items-center gap-2 rounded-[22px] p-2 transition-opacity duration-200',
             isDragging && 'opacity-72',

@@ -51,7 +51,6 @@ function getSpatialCache(mesh: THREE.Mesh): SpatialMeshCache {
     const d2 = Math.hypot(x2 - cx, y2 - cy, z2 - cz);
     const r = Math.max(d0, d1, d2);
 
-    // Geometric face normal for crisp grazing-angle & back-face rejection
     const ux = x1 - x0, uy = y1 - y0, uz = z1 - z0;
     const vx = x2 - x0, vy = y2 - y0, vz = z2 - z0;
     let fnx = uy * vz - uz * vy;
@@ -84,10 +83,6 @@ function getSpatialCache(mesh: THREE.Mesh): SpatialMeshCache {
   return entry;
 }
 
-/**
- * Computes an upright, consistent Euler orientation for a decal on a surface normal
- * with an optional in-plane twist angle.
- */
 export function computeDecalOrientation(
   localNormal: THREE.Vector3,
   twist: number,
@@ -103,11 +98,9 @@ export function computeDecalOrientation(
 }
 
 /**
- * Builds a clean surface-conforming DecalGeometry in < 0.2ms:
- *  - Filters by bounding sphere AND geometric face-normal alignment (dot >= 0.34)
- *    to completely prevent UV streaking on grazing curves (like the cat's tail!)
- *    and back-side bleed-through on thin appendages!
- *  - Tight surface-local slab depth prevents decals on the body from jumping onto the tail.
+ * Fast spatially-culled surface DecalGeometry:
+ *  - Wraps smoothly even over convex sculpted details (muzzle/cheeks, dotN >= 0.16)
+ *  - Rejects back-facing surfaces and disconnected tail jumps cleanly!
  */
 export function buildFastStickerDecal(
   targetMesh: THREE.Mesh,
@@ -116,15 +109,16 @@ export function buildFastStickerDecal(
   aspect: number,
   scale: number,
   twist: number,
-  surfaceLift = 0.0025,
+  surfaceLift = 0.003,
 ): THREE.BufferGeometry {
   const cache = getSpatialCache(targetMesh);
 
   const projW = scale * Math.min(Math.max(aspect, 0.55), 1.75);
   const projH = scale;
-  const projDepth = Math.min(0.32, Math.max(0.22, scale * 0.44));
+  // Deep enough to clear spherical sagitta + protruding sculpted muzzle without clipping wide stickers
+  const projDepth = Math.min(0.68, Math.max(0.42, Math.max(projW, projH) * 0.75));
 
-  const searchRadius = Math.hypot(projW * 0.5, projH * 0.5, projDepth * 0.5) * 1.12;
+  const searchRadius = Math.hypot(projW * 0.5, projH * 0.5, projDepth * 0.5) * 1.15;
 
   const px = localPos.x;
   const py = localPos.y;
@@ -152,13 +146,13 @@ export function buildFastStickerDecal(
     const maxD = searchRadius + r;
     if (dx * dx + dy * dy + dz * dz > maxD * maxD) continue;
 
-    // Reject perpendicular grazing surfaces & back-facing geometry (fixes tail streaking/bleed!)
+    // Include steep convex facial slopes (muzzle/cheeks) while rejecting back-faces
     const dotN = triData[base + 4] * nx + triData[base + 5] * ny + triData[base + 6] * nz;
-    if (dotN < 0.34) continue;
+    if (dotN < 0.06) continue;
 
-    // Reject triangles outside a tight local slab along the surface normal
+    // Depth slab matched to DecalGeometry box [-projDepth/2, +projDepth/2]
     const planeDist = dx * nx + dy * ny + dz * nz;
-    if (planeDist < -projDepth * 0.62 || planeDist > projDepth * 0.55) continue;
+    if (planeDist < -projDepth * 0.56 || planeDist > projDepth * 0.56) continue;
 
     const i0 = indices ? indices[t * 3] : t * 3;
     const i1 = indices ? indices[t * 3 + 1] : t * 3 + 1;
@@ -192,13 +186,23 @@ export function buildFastStickerDecal(
   if (surfaceLift > 0) {
     const dPos = decalGeo.attributes.position;
     const dNorm = decalGeo.attributes.normal;
+    // Hover lift uses 85% projection normal so hovering over steep muzzle/mouth creases never micro-folds
+    const projWeight = surfaceLift > 0.01 ? 0.85 : 0.15;
+    const vertWeight = 1 - projWeight;
     if (dPos && dNorm) {
       for (let i = 0; i < dPos.count; i++) {
+        let lx = dNorm.getX(i) * vertWeight + nx * projWeight;
+        let ly = dNorm.getY(i) * vertWeight + ny * projWeight;
+        let lz = dNorm.getZ(i) * vertWeight + nz * projWeight;
+        const len = Math.hypot(lx, ly, lz) || 1;
+        lx /= len;
+        ly /= len;
+        lz /= len;
         dPos.setXYZ(
           i,
-          dPos.getX(i) + dNorm.getX(i) * surfaceLift,
-          dPos.getY(i) + dNorm.getY(i) * surfaceLift,
-          dPos.getZ(i) + dNorm.getZ(i) * surfaceLift,
+          dPos.getX(i) + lx * surfaceLift,
+          dPos.getY(i) + ly * surfaceLift,
+          dPos.getZ(i) + lz * surfaceLift,
         );
       }
       dPos.needsUpdate = true;

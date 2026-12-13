@@ -5,9 +5,10 @@ import { useGLTF } from '@react-three/drei';
 import { useStickerStore } from '../store/useStickerStore';
 import { createWhiteClayMaterial } from './catMaterials';
 import { sceneRegistry } from './sceneRegistry';
-import { SnapPreviewDecal, StuckStickerDecal } from './StuckStickerDecal';
+import { StuckStickerDecal } from './StuckStickerDecal';
 
-const IDLE_SPIN_SPEED = 0.22;
+const IDLE_SPIN_SPEED = 0.075; // Serene, slow gallery turntable drift (~84s per revolution)
+const INTERACTION_PAUSE_GRACE_MS = 5500; // Stays calm & steady while decorating, browsing dock, or orbiting
 
 interface ClayModelStageProps {
   modelUrl: string;
@@ -15,8 +16,10 @@ interface ClayModelStageProps {
 
 /**
  * Hero 3D ultra-smooth rounded White Clay cat stage with dappled sunlight gobos.
- * Calmly rotates in space, smoothly eases to zero when a sticker comes near,
- * hosts all stuck surface-conforming decals, and is never selectable itself.
+ * - Ultra-slow serene rotation when idle
+ * - Pauses immediately whenever the user interacts with the cat (orbiting),
+ *   picks up / drags / places a sticker, or selects a sticker
+ * - Hosts all stuck surface-conforming decals; the cat itself is never selectable
  */
 export function ClayModelStage({ modelUrl }: ClayModelStageProps) {
   const groupRef = useRef<THREE.Group>(null);
@@ -26,7 +29,6 @@ export function ClayModelStage({ modelUrl }: ClayModelStageProps) {
   const gltf = useGLTF(modelUrl);
   const placedStickers = useStickerStore((s) => s.placedStickers);
   const catalog = useStickerStore((s) => s.catalog);
-  const dragSession = useStickerStore((s) => s.dragSession);
   const selectSticker = useStickerStore((s) => s.selectSticker);
 
   const normalizedGeometry = useMemo(() => {
@@ -100,31 +102,26 @@ export function ClayModelStage({ modelUrl }: ClayModelStageProps) {
 
     const store = useStickerStore.getState();
     const t = state.clock.elapsedTime;
-    const goboVal = store.sunlightGobo ? 1.0 : 0.0;
+    const now = performance.now();
 
     whiteClayMaterial.uniforms.uTime.value = t;
-    whiteClayMaterial.uniforms.uGoboEnabled.value = THREE.MathUtils.damp(
-      whiteClayMaterial.uniforms.uGoboEnabled.value,
-      goboVal,
-      7,
-      delta,
-    );
+    whiteClayMaterial.uniforms.uGoboEnabled.value = store.sunlightGobo ? 1.0 : 0.0;
 
-    const drag = store.dragSession;
-    const selected = store.selectedStickerId
-      ? store.placedStickers.find((s) => s.id === store.selectedStickerId)
-      : null;
+    // Pause rotation immediately on ANY user interaction (orbiting cat, dragging/placing, or selection)
+    const recentlyInteracted =
+      sceneRegistry.lastInteractionAt > 0 &&
+      now - sceneRegistry.lastInteractionAt < INTERACTION_PAUSE_GRACE_MS;
 
-    let targetSpeed = IDLE_SPIN_SPEED;
-    if (drag) {
-      if (drag.snapPreview || drag.proximity > 0.12) {
-        targetSpeed = IDLE_SPIN_SPEED * Math.max(0, 1 - drag.proximity * 1.45);
-      }
-    } else if (selected && selected.mode === 'stuck') {
-      targetSpeed = 0;
-    }
+    const shouldPause =
+      sceneRegistry.isOrbiting ||
+      sceneRegistry.hoveredStickerId !== null ||
+      store.dragSession !== null ||
+      store.selectedStickerId !== null ||
+      recentlyInteracted;
 
-    const damping = targetSpeed < spinSpeedRef.current ? 9.5 : 3.2;
+    const targetSpeed = shouldPause ? 0 : IDLE_SPIN_SPEED;
+    const damping = shouldPause ? 10.0 : 2.0;
+
     spinSpeedRef.current = THREE.MathUtils.damp(
       spinSpeedRef.current,
       targetSpeed,
@@ -134,7 +131,7 @@ export function ClayModelStage({ modelUrl }: ClayModelStageProps) {
 
     group.rotation.y += spinSpeedRef.current * delta;
     const breathFactor = spinSpeedRef.current / IDLE_SPIN_SPEED;
-    const targetY = Math.sin(t * 1.05) * 0.025 * breathFactor;
+    const targetY = Math.sin(t * 0.9) * 0.02 * breathFactor;
     group.position.y = THREE.MathUtils.damp(group.position.y, targetY, 4, delta);
   });
 
@@ -145,11 +142,8 @@ export function ClayModelStage({ modelUrl }: ClayModelStageProps) {
 
   const assetMap = useMemo(() => new Map(catalog.map((a) => [a.id, a])), [catalog]);
 
-  const previewAsset =
-    dragSession?.snapPreview ? assetMap.get(dragSession.assetId) ?? null : null;
-
   return (
-    <group ref={groupRef} position={[0, 0, 0]} rotation={[0, -0.35, 0]}>
+    <group ref={groupRef} position={[0, 0.08, 0]} rotation={[0, -0.35, 0]}>
       <mesh
         ref={setModelMesh}
         geometry={normalizedGeometry}
@@ -176,14 +170,6 @@ export function ClayModelStage({ modelUrl }: ClayModelStageProps) {
             />
           );
         })}
-
-      {modelMesh && dragSession?.snapPreview && previewAsset && (
-        <SnapPreviewDecal
-          preview={dragSession.snapPreview}
-          asset={previewAsset}
-          targetMesh={modelMesh}
-        />
-      )}
     </group>
   );
 }

@@ -15,14 +15,27 @@ export function StickerOutlineOverlay() {
   const dashRef = useRef<SVGPathElement>(null);
 
   useEffect(() => {
+    let lastState = '';
+    let lastViewBox = '';
+    let lastD = '';
+
     const apply = (payload: OutlinePayload) => {
       const svg = svgRef.current;
       if (!svg) return;
-      svg.setAttribute('data-state', payload.state);
-      svg.setAttribute('viewBox', payload.viewBox);
-      if (fillRef.current) fillRef.current.setAttribute('d', payload.d);
-      if (shadeRef.current) shadeRef.current.setAttribute('d', payload.d);
-      if (dashRef.current) dashRef.current.setAttribute('d', payload.d);
+      if (payload.state !== lastState) {
+        svg.setAttribute('data-state', payload.state);
+        lastState = payload.state;
+      }
+      if (payload.viewBox !== lastViewBox) {
+        svg.setAttribute('viewBox', payload.viewBox);
+        lastViewBox = payload.viewBox;
+      }
+      if (payload.d !== lastD) {
+        if (fillRef.current) fillRef.current.setAttribute('d', payload.d);
+        if (shadeRef.current) shadeRef.current.setAttribute('d', payload.d);
+        if (dashRef.current) dashRef.current.setAttribute('d', payload.d);
+        lastD = payload.d;
+      }
     };
     return sceneRegistry.subscribeOutline(apply);
   }, []);
