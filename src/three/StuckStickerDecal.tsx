@@ -4,8 +4,13 @@ import { ThreeEvent, useFrame } from '@react-three/fiber';
 import { useStickerStore } from '../store/useStickerStore';
 import { sceneRegistry } from './sceneRegistry';
 import { getStickerTexture } from './textureCache';
-import { buildFastStickerDecal } from './fastDecal';
+import { buildFastStickerDecal, type DrapedGridMeta } from './fastDecal';
 import { createDecalStickerMaterial } from './stickerShaders';
+import {
+  createSoftShadowMaterial,
+  getStickerSoftShadowTexture,
+  SHADOW_SCALE_MULT,
+} from './softShadow';
 import {
   buildDecalContour3D,
   getCachedStickerUvContour,
@@ -13,8 +18,8 @@ import {
 } from './stickerContours';
 import type { PlacedSticker, StickerAsset } from '../types/stickers';
 
-const PRESS_DOWN_MS = 210; // Crisp tactile press-down from hover height into flush surface contact!
-const INITIAL_HOVER_OFFSET = 0.041; // Matches DragStickerRig's HOVER_LIFT_HEIGHT seamlessly!
+const PRESS_DOWN_MS = 210; // Tactile press-down from hover height into flush surface contact
+const INITIAL_HOVER_OFFSET = 0.040; // Matches DragStickerRig hover lift cleanly
 
 interface StuckStickerDecalProps {
   sticker: PlacedSticker;
@@ -23,10 +28,12 @@ interface StuckStickerDecalProps {
 }
 
 /**
- * Clean surface-conforming matte-paper sticker on the 3D cat mesh:
- *  - Animates smoothly from hover height down flush onto the clay surface on release
- *    (so dropping a sticker physically presses it onto the cat!)
- *  - Precomputes exact 3D local contour points ONCE for zero-jitter Forage SVG highlighting!
+ * Conformal BVH-draped matte-paper sticker on complex 3D geometry:
+ *  - Wraps smoothly over muzzles, eye dimples, cheeks, ears, and paws with ZERO tears,
+ *    ZERO straight-line box clipping, and ZERO spiderweb z-fighting!
+ *  - Animates smoothly from hover height flush onto the clay on release while its soft
+ *    Gaussian landing shadow gently melts away into the surface
+ *  - O(1) bilinear grid contour lookup for zero-jitter Forage SVG highlighting
  */
 export function StuckStickerDecal({
   sticker,
@@ -34,6 +41,7 @@ export function StuckStickerDecal({
   targetMesh,
 }: StuckStickerDecalProps) {
   const meshRef = useRef<THREE.Mesh>(null);
+  const shadowMeshRef = useRef<THREE.Mesh>(null);
   const [hovered, setHovered] = useState(false);
 
   const dragSession = useStickerStore((s) => s.dragSession);
@@ -43,25 +51,34 @@ export function StuckStickerDecal({
     dragSession?.stickerId === sticker.id && dragSession.hasMoved;
 
   const texture = useMemo(() => getStickerTexture(asset.src), [asset.src]);
+  const shadowTex = useMemo(() => getStickerSoftShadowTexture(asset.src), [asset.src]);
+
   const material = useMemo(
     () => createDecalStickerMaterial(texture, sticker.layerIndex),
     [texture, sticker.layerIndex],
   );
+  const shadowMaterial = useMemo(() => {
+    const m = createSoftShadowMaterial(shadowTex);
+    m.uniforms.uOpacity.value = 0;
+    return m;
+  }, [shadowTex]);
 
   useEffect(() => {
     return () => {
       material.dispose();
+      shadowMaterial.dispose();
     };
-  }, [material]);
+  }, [material, shadowMaterial]);
 
   const stuck = sticker.stuck;
 
-  // Build flush decal geometry + store original base positions for smooth press-down settle
+  // Build high-res 34x34 conformal draped sticker mesh + matching soft landing shadow mesh
   const decalData = useMemo(() => {
     if (!stuck) return null;
     const localPos = new THREE.Vector3(...stuck.localPosition);
     const localNorm = new THREE.Vector3(...stuck.localNormal);
-    const lift = 0.0025 + Math.min(sticker.layerIndex, 40) * 0.00055;
+    const lift = 0.0105 + Math.min(sticker.layerIndex, 40) * 0.0014;
+
     const geo = buildFastStickerDecal(
       targetMesh,
       localPos,
@@ -70,30 +87,38 @@ export function StuckStickerDecal({
       sticker.scale,
       stuck.twist,
       lift,
+      { segments: 44, skipMacroSmooth: true },
     );
-    const basePos = new Float32Array((geo.attributes.position.array as Float32Array).length);
-    basePos.set(geo.attributes.position.array as Float32Array);
+    const shadowGeo = buildFastStickerDecal(
+      targetMesh,
+      localPos,
+      localNorm,
+      asset.aspect,
+      sticker.scale * SHADOW_SCALE_MULT,
+      stuck.twist,
+      0.005,
+      { segments: 20, skipMacroSmooth: true },
+    );
 
-    // If freshly placed, start vertices at hover lift immediately (zero 1-frame flash at flush!)
+    const meta = geo.userData.gridMeta as DrapedGridMeta | undefined;
+    const basePos =
+      meta?.basePos ??
+      new Float32Array(geo.attributes.position.array as Float32Array);
+    const liftDir = meta?.liftDir ?? null;
+
+    // Start freshly dropped sticker cleanly at hover height on frame 0 (zero flash at flush!)
     const posAttr = geo.attributes.position;
-    const normAttr = geo.attributes.normal;
-    if (posAttr && normAttr && performance.now() - sticker.settledAt < PRESS_DOWN_MS) {
+    if (posAttr && liftDir && performance.now() - sticker.settledAt < PRESS_DOWN_MS) {
       const pArr = posAttr.array as Float32Array;
-      const nArr = normAttr.array as Float32Array;
-      const nUnit = localNorm.clone().normalize();
       for (let i = 0; i < pArr.length; i += 3) {
-        let lx = nArr[i] * 0.15 + nUnit.x * 0.85;
-        let ly = nArr[i + 1] * 0.15 + nUnit.y * 0.85;
-        let lz = nArr[i + 2] * 0.15 + nUnit.z * 0.85;
-        const len = Math.hypot(lx, ly, lz) || 1;
-        pArr[i] = basePos[i] + (lx / len) * INITIAL_HOVER_OFFSET;
-        pArr[i + 1] = basePos[i + 1] + (ly / len) * INITIAL_HOVER_OFFSET;
-        pArr[i + 2] = basePos[i + 2] + (lz / len) * INITIAL_HOVER_OFFSET;
+        pArr[i] = basePos[i] + liftDir[i] * INITIAL_HOVER_OFFSET;
+        pArr[i + 1] = basePos[i + 1] + liftDir[i + 1] * INITIAL_HOVER_OFFSET;
+        pArr[i + 2] = basePos[i + 2] + liftDir[i + 2] * INITIAL_HOVER_OFFSET;
       }
       posAttr.needsUpdate = true;
     }
 
-    return { geo, basePos, localNorm: localNorm.clone().normalize() };
+    return { geo, shadowGeo, basePos, liftDir };
   }, [
     targetMesh,
     stuck?.localPosition[0],
@@ -111,10 +136,11 @@ export function StuckStickerDecal({
   useEffect(() => {
     return () => {
       decalData?.geo.dispose();
+      decalData?.shadowGeo.dispose();
     };
   }, [decalData]);
 
-  // Precompute exact 3D contour points on this decal ONCE for zero-jitter Forage SVG outline
+  // Precompute exact 3D local contour points ONCE via O(1) bilinear lookup on the draped grid
   const contour3DRef = useRef<Float32Array | null>(null);
   useEffect(() => {
     contour3DRef.current = null;
@@ -175,47 +201,54 @@ export function StuckStickerDecal({
 
   useFrame((state) => {
     const mesh = meshRef.current;
+    const shadowMesh = shadowMeshRef.current;
     if (!mesh || !stuck || !decalData) return;
 
     mesh.visible = !isActivelyMoving;
-    if (isActivelyMoving) return;
+    if (isActivelyMoving) {
+      if (shadowMesh) shadowMesh.visible = false;
+      return;
+    }
 
     const store = useStickerStore.getState();
     material.uniforms.uTime.value = state.clock.elapsedTime;
     material.uniforms.uGoboEnabled.value = store.sunlightGobo ? 1.0 : 0.0;
 
-    // Tactile press-down animation from hover height (0.041) -> flush onto the white clay (0)!
+    // Tactile press-down settle from hover height -> flush onto clay + soft shadow melt-out!
     if (!settledPressDoneRef.current) {
       const elapsed = performance.now() - sticker.settledAt;
       const t = Math.min(1, elapsed / PRESS_DOWN_MS);
-      // Strong Apple critically-damped ease-out: quick decisive press, silky flush finish
       const eased = 1 - Math.pow(1 - t, 3.2);
       const remainLift = INITIAL_HOVER_OFFSET * (1 - eased);
 
       const posAttr = decalData.geo.attributes.position;
-      const normAttr = decalData.geo.attributes.normal;
       const basePos = decalData.basePos;
+      const liftDir = decalData.liftDir;
 
-      if (posAttr && normAttr) {
+      if (posAttr && liftDir) {
         const pArr = posAttr.array as Float32Array;
-        const nArr = normAttr.array as Float32Array;
-        const pn = decalData.localNorm;
         for (let i = 0; i < pArr.length; i += 3) {
-          let lx = nArr[i] * 0.15 + pn.x * 0.85;
-          let ly = nArr[i + 1] * 0.15 + pn.y * 0.85;
-          let lz = nArr[i + 2] * 0.15 + pn.z * 0.85;
-          const len = Math.hypot(lx, ly, lz) || 1;
-          pArr[i] = basePos[i] + (lx / len) * remainLift;
-          pArr[i + 1] = basePos[i + 1] + (ly / len) * remainLift;
-          pArr[i + 2] = basePos[i + 2] + (lz / len) * remainLift;
+          pArr[i] = basePos[i] + liftDir[i] * remainLift;
+          pArr[i + 1] = basePos[i + 1] + liftDir[i + 1] * remainLift;
+          pArr[i + 2] = basePos[i + 2] + liftDir[i + 2] * remainLift;
         }
         posAttr.needsUpdate = true;
       }
 
       material.uniforms.uOpacity.value = 0.96 + 0.04 * eased;
+
+      if (shadowMesh) {
+        const shadowFade = 1 - eased;
+        shadowMesh.visible = shadowFade > 0.015;
+        shadowMaterial.uniforms.uOpacity.value = shadowFade * 0.9;
+      }
+
       if (t >= 1) {
         settledPressDoneRef.current = true;
+        if (shadowMesh) shadowMesh.visible = false;
       }
+    } else if (shadowMesh && shadowMesh.visible) {
+      shadowMesh.visible = false;
     }
   });
 
@@ -232,20 +265,29 @@ export function StuckStickerDecal({
   };
 
   return (
-    <mesh
-      ref={meshRef}
-      geometry={decalData.geo}
-      material={material}
-      renderOrder={20 + sticker.layerIndex}
-      onPointerOver={(e) => {
-        e.stopPropagation();
-        setHovered(true);
-      }}
-      onPointerOut={() => setHovered(false)}
-      onPointerDown={handlePointerDown}
-      onClick={(e) => {
-        e.stopPropagation();
-      }}
-    />
+    <>
+      <mesh
+        ref={shadowMeshRef}
+        geometry={decalData.shadowGeo}
+        material={shadowMaterial}
+        renderOrder={15 + sticker.layerIndex}
+        visible={false}
+      />
+      <mesh
+        ref={meshRef}
+        geometry={decalData.geo}
+        material={material}
+        renderOrder={20 + sticker.layerIndex}
+        onPointerOver={(e) => {
+          e.stopPropagation();
+          setHovered(true);
+        }}
+        onPointerOut={() => setHovered(false)}
+        onPointerDown={handlePointerDown}
+        onClick={(e) => {
+          e.stopPropagation();
+        }}
+      />
+    </>
   );
 }

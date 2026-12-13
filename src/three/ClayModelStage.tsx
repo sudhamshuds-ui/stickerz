@@ -5,6 +5,7 @@ import { useGLTF } from '@react-three/drei';
 import { useStickerStore } from '../store/useStickerStore';
 import { createWhiteClayMaterial } from './catMaterials';
 import { sceneRegistry } from './sceneRegistry';
+import { warmMeshBVH } from './fastDecal';
 import { StuckStickerDecal } from './StuckStickerDecal';
 
 const IDLE_SPIN_SPEED = 0.075; // Serene, slow gallery turntable drift (~84s per revolution)
@@ -86,6 +87,10 @@ export function ClayModelStage({ modelUrl }: ClayModelStageProps) {
   useEffect(() => {
     sceneRegistry.modelGroup = groupRef.current;
     sceneRegistry.modelMesh = modelMesh;
+    if (modelMesh) {
+      // Pre-build local AABB BVH once on load so first sticker drag has 0ms latency
+      warmMeshBVH(modelMesh);
+    }
     return () => {
       if (sceneRegistry.modelGroup === groupRef.current) {
         sceneRegistry.modelGroup = null;

@@ -5,67 +5,18 @@ import { useStickerStore } from '../store/useStickerStore';
 import { sceneRegistry } from './sceneRegistry';
 import { getStickerTexture } from './textureCache';
 import { createClothStickerMaterial, createDecalStickerMaterial } from './stickerShaders';
-import { buildFastStickerDecal } from './fastDecal';
+import { buildFastStickerDecal, computeMacroSurfaceNormal } from './fastDecal';
+import {
+  createSoftShadowMaterial,
+  getStickerSoftShadowTexture,
+  SHADOW_SCALE_MULT,
+} from './softShadow';
 import { getStickerUvContour } from './stickerContours';
 import type { DragSession, SnapPreview, StickerAsset, Vec3 } from '../types/stickers';
 
 const DRAG_MOVE_THRESHOLD_PX = 5;
 const DETACH_HYSTERESIS_MS = 70; // Prevents jittery snap-in/snap-out flicker on cat silhouette edge!
-const HOVER_LIFT_HEIGHT = 0.044; // Visible hover gap above clay so contact shadow feels physical!
-
-/**
- * Soft radial-blurred contact shadow shader projected directly onto the white clay cat
- * right beneath a hovering sticker! Gives instant depth perception — and on release,
- * the sticker presses smoothly down into its own shadow.
- */
-function createContactShadowMaterial(texture: THREE.Texture): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
-    transparent: true,
-    depthTest: true,
-    depthWrite: false,
-    side: THREE.FrontSide,
-    polygonOffset: true,
-    polygonOffsetFactor: -18,
-    polygonOffsetUnits: -18,
-    uniforms: {
-      uMap: { value: texture },
-      uOpacity: { value: 0.0 },
-      uBlur: { value: 0.032 },
-    },
-    vertexShader: /* glsl */ `
-      varying vec2 vUv;
-      void main() {
-        vUv = uv;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      uniform sampler2D uMap;
-      uniform float uOpacity;
-      uniform float uBlur;
-      varying vec2 vUv;
-
-      void main() {
-        if (uOpacity <= 0.004) discard;
-        // Soft 9-tap Gaussian-ish alpha blur casts a fuzzy physical shadow onto the white clay
-        vec2 off = vec2(0.017, -0.020); // Slight shadow offset matching upper-left sunlight!
-        vec2 suv = vUv + off;
-        float a = texture2D(uMap, clamp(suv, 0.0, 1.0)).a * 0.24;
-        for (int i = 0; i < 8; i++) {
-          float ang = float(i) * 0.78539816;
-          vec2 sampleUv = suv + vec2(cos(ang), sin(ang)) * uBlur;
-          if (sampleUv.x >= 0.0 && sampleUv.x <= 1.0 && sampleUv.y >= 0.0 && sampleUv.y <= 1.0) {
-            a += texture2D(uMap, sampleUv).a * 0.095;
-          }
-        }
-        float shadowAlpha = clamp(a, 0.0, 1.0) * 0.28 * uOpacity;
-        if (shadowAlpha <= 0.003) discard;
-        // Soft warm stone-gray contact shadow (never harsh black)
-        gl_FragColor = vec4(0.18, 0.17, 0.16, shadowAlpha);
-      }
-    `,
-  });
-}
+const HOVER_LIFT_HEIGHT = 0.042; // Crisp hover gap above clay so soft Gaussian shadow reads physically!
 
 /**
  * 100% Imperative 60fps Drag & Stick Rig:
@@ -111,6 +62,7 @@ function ActiveDragSessionRig({
   const shadowDecalRef = useRef<THREE.Mesh>(null);
 
   const texture = useMemo(() => getStickerTexture(asset.src), [asset.src]);
+  const shadowTexture = useMemo(() => getStickerSoftShadowTexture(asset.src), [asset.src]);
   const clothMaterial = useMemo(
     () => createClothStickerMaterial(texture, session.waveSeed),
     [texture, session.waveSeed],
@@ -120,7 +72,10 @@ function ActiveDragSessionRig({
     m.uniforms.uOpacity.value = 0;
     return m;
   }, [texture]);
-  const shadowMaterial = useMemo(() => createContactShadowMaterial(texture), [texture]);
+  const shadowMaterial = useMemo(
+    () => createSoftShadowMaterial(shadowTexture),
+    [shadowTexture],
+  );
 
   useEffect(() => {
     void getStickerUvContour(asset.src);
@@ -339,14 +294,22 @@ function ActiveDragSessionRig({
           hitWorldNorm.negate();
         }
 
+        // Smooth normal over a local macro neighborhood so small features (muzzle/eyes) never skew the sticker!
+        const macroNorm = computeMacroSurfaceNormal(
+          modelMesh,
+          hitLocalPos,
+          hitLocalNorm,
+          session.scale * 0.24,
+        );
+
         if (!rt.isSnapped) {
           rt.smoothLocalPos.copy(hitLocalPos);
-          rt.smoothLocalNorm.copy(hitLocalNorm);
+          rt.smoothLocalNorm.copy(macroNorm);
           rt.isSnapped = true;
         } else {
           const follow = 1 - Math.exp(-26 * delta);
           rt.smoothLocalPos.lerp(hitLocalPos, follow);
-          rt.smoothLocalNorm.lerp(hitLocalNorm, follow).normalize();
+          rt.smoothLocalNorm.lerp(macroNorm, follow).normalize();
         }
 
         rt.lastHitWorldPos.copy(hit.point);
@@ -421,10 +384,10 @@ function ActiveDragSessionRig({
         shadowMesh.matrix.copy(modelMesh.matrixWorld);
         shadowMesh.matrixWorld.copy(modelMesh.matrixWorld);
 
-        // Rebuild decal geometry imperatively ONLY when pointer actually glided > 0.007 units!
+        // Rebuild draped preview & silky Gaussian shadow imperatively ONLY when pointer glided > 0.008 units!
         const movedDist = rt.smoothLocalPos.distanceTo(rt.lastBuiltPos);
         const normDelta = 1 - rt.smoothLocalNorm.dot(rt.lastBuiltNorm);
-        if (directHit && (movedDist > 0.007 || normDelta > 0.003 || !currentDecalGeoRef.current)) {
+        if (directHit && (movedDist > 0.008 || normDelta > 0.004 || !currentDecalGeoRef.current)) {
           rt.lastBuiltPos.copy(rt.smoothLocalPos);
           rt.lastBuiltNorm.copy(rt.smoothLocalNorm);
 
@@ -436,15 +399,17 @@ function ActiveDragSessionRig({
             session.scale * 1.015,
             session.twist,
             HOVER_LIFT_HEIGHT,
+            { segments: 20, skipMacroSmooth: true },
           );
           const nextShadowGeo = buildFastStickerDecal(
             modelMesh,
             rt.smoothLocalPos,
             rt.smoothLocalNorm,
             asset.aspect,
-            session.scale * 1.03,
+            session.scale * SHADOW_SCALE_MULT,
             session.twist,
-            0.0018,
+            0.0045,
+            { segments: 18, skipMacroSmooth: true },
           );
 
           currentDecalGeoRef.current?.dispose();

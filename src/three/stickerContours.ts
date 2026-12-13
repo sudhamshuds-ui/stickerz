@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { Vec4 } from '../types/stickers';
+import type { DrapedGridMeta } from './fastDecal';
 
 export type UvPoint = [number, number];
 
@@ -266,10 +267,54 @@ export function buildDecalContour3D(
   uvContour: UvPoint[],
   basePositions?: Float32Array,
 ): Float32Array {
+  const out = new Float32Array(uvContour.length * 3);
+
+  // Fast O(1) exact bilinear lookup on our conformal N x N draped sticker grid!
+  const gridMeta = decalGeo.userData?.gridMeta as DrapedGridMeta | undefined;
+  if (gridMeta && gridMeta.segs > 0) {
+    const segs = gridMeta.segs;
+    const cols = segs + 1;
+    const bp = basePositions ?? gridMeta.basePos;
+    const ld = gridMeta.liftDir;
+
+    for (let p = 0; p < uvContour.length; p++) {
+      const u = Math.max(0, Math.min(1, uvContour[p][0]));
+      const v = Math.max(0, Math.min(1, uvContour[p][1]));
+      const fx = u * segs;
+      const fy = v * segs;
+      const x0 = Math.min(segs - 1, Math.floor(fx));
+      const y0 = Math.min(segs - 1, Math.floor(fy));
+      const tx = fx - x0;
+      const ty = fy - y0;
+
+      const i00 = (y0 * cols + x0) * 3;
+      const i10 = i00 + 3;
+      const i01 = i00 + cols * 3;
+      const i11 = i01 + 3;
+
+      const w00 = (1 - tx) * (1 - ty);
+      const w10 = tx * (1 - ty);
+      const w01 = (1 - tx) * ty;
+      const w11 = tx * ty;
+
+      const px = w00 * bp[i00] + w10 * bp[i10] + w01 * bp[i01] + w11 * bp[i11];
+      const py = w00 * bp[i00 + 1] + w10 * bp[i10 + 1] + w01 * bp[i01 + 1] + w11 * bp[i11 + 1];
+      const pz = w00 * bp[i00 + 2] + w10 * bp[i10 + 2] + w01 * bp[i01 + 2] + w11 * bp[i11 + 2];
+
+      const lx = w00 * ld[i00] + w10 * ld[i10] + w01 * ld[i01] + w11 * ld[i11];
+      const ly = w00 * ld[i00 + 1] + w10 * ld[i10 + 1] + w01 * ld[i01 + 1] + w11 * ld[i11 + 1];
+      const lz = w00 * ld[i00 + 2] + w10 * ld[i10 + 2] + w01 * ld[i01 + 2] + w11 * ld[i11 + 2];
+
+      out[p * 3] = px + lx * 0.002;
+      out[p * 3 + 1] = py + ly * 0.002;
+      out[p * 3 + 2] = pz + lz * 0.002;
+    }
+    return out;
+  }
+
   const posAttr = decalGeo.attributes.position;
   const uvAttr = decalGeo.attributes.uv;
   const normAttr = decalGeo.attributes.normal;
-  const out = new Float32Array(uvContour.length * 3);
 
   if (!posAttr || !uvAttr || posAttr.count < 3) {
     return out;
