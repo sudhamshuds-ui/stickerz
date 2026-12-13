@@ -33,7 +33,7 @@ export function SceneCanvas() {
       <Canvas
         shadows={false}
         dpr={[1, 2]}
-        camera={{ position: [0, 0.35, 6.85], fov: 36, near: 0.1, far: 50 }}
+        camera={{ position: [0, 0.24, 6.85], fov: 36, near: 0.1, far: 50 }}
         gl={{
           antialias: true,
           alpha: false,
@@ -69,9 +69,10 @@ export function SceneCanvas() {
         {/* Zero-jitter sub-pixel vector contour projector for Forage SVG highlight */}
         <StickerOutlineCapturer />
 
-        {/* OrbitControls locked during sticker drag; pauses idle cat rotation while interacting */}
+        {/* OrbitControls locked during sticker drag; optically centers cat above bottom dock */}
         <OrbitControls
           makeDefault
+          target={[0, -0.14, 0]}
           enabled={!isDragging}
           enablePan={false}
           enableDamping

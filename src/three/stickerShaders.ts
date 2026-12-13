@@ -35,14 +35,14 @@ float hash21(vec2 p) {
   return fract(p.x * p.y);
 }
 
-// Fine uncoated matte Japanese paper fiber grain (no glossy shine!)
+// Fine satin-matte Japanese vinyl paper fiber grain (tactile, never noisy or glossy)
 float paperFiberGrain(vec2 uv) {
-  vec2 g1 = uv * 195.0;
-  vec2 g2 = uv * 420.0;
+  vec2 g1 = uv * 220.0;
+  vec2 g2 = uv * 460.0;
   float n1 = hash21(floor(g1));
   float n2 = hash21(floor(g2));
-  float fiber = sin(uv.x * 260.0 + n1 * 3.1) * 0.5 + 0.5;
-  return ((n1 * 0.55 + n2 * 0.45) - 0.5) * 0.042 + (fiber - 0.5) * 0.011;
+  float fiber = sin(uv.x * 280.0 + n1 * 3.1) * 0.5 + 0.5;
+  return ((n1 * 0.55 + n2 * 0.45) - 0.5) * 0.028 + (fiber - 0.5) * 0.008;
 }
 `;
 
@@ -75,6 +75,7 @@ export function createClothStickerMaterial(
       varying vec2 vUv;
       varying vec3 vNormalView;
       varying vec3 vWorldPos;
+      varying vec3 vViewDir;
 
       ${CLOTH_WAVE_VERTEX_GLSL}
 
@@ -91,7 +92,9 @@ export function createClothStickerMaterial(
 
         vec3 displacedNormal = normalize(vec3(-(hx - h) / eps, -(hy - h) / eps, 1.0));
         vNormalView = normalize(normalMatrix * displacedNormal);
-        vWorldPos = (modelMatrix * vec4(pos, 1.0)).xyz;
+        vec4 worldPos = modelMatrix * vec4(pos, 1.0);
+        vWorldPos = worldPos.xyz;
+        vViewDir = normalize(cameraPosition - worldPos.xyz);
 
         gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
       }
@@ -106,29 +109,39 @@ export function createClothStickerMaterial(
       varying vec2 vUv;
       varying vec3 vNormalView;
       varying vec3 vWorldPos;
+      varying vec3 vViewDir;
 
       ${SUNLIGHT_GOBO_GLSL}
       ${PAPER_GRAIN_GLSL}
 
       void main() {
         vec4 tex = texture2D(uMap, vUv);
-        if (tex.a < 0.45) discard;
+        // Vector-crisp fwidth anti-aliased die-cut edge (zero stair-stepping, zero dark fringe!)
+        float fw = max(fwidth(tex.a), 0.016);
+        float edgeAlpha = smoothstep(0.42 - fw, 0.42 + fw, tex.a);
+        if (edgeAlpha <= 0.004) discard;
+
+        vec3 unpremul = clamp(tex.rgb / max(tex.a, 0.18), 0.0, 1.0);
+        vec3 albedo = mix(unpremul, tex.rgb, smoothstep(0.55, 0.94, tex.a));
 
         vec3 n = normalize(vNormalView);
         vec3 keyDir = normalize(vec3(-0.48, 0.65, 0.80));
         vec3 fillDir = normalize(vec3(0.55, -0.25, 0.75));
+        vec3 halfVec = normalize(keyDir + vec3(0.0, 0.0, 1.0));
+
         float ndl = clamp(dot(n, keyDir), 0.0, 1.0);
         float ndf = clamp(dot(n, fillDir), 0.0, 1.0);
+        float satinSpec = pow(clamp(dot(n, halfVec), 0.0, 1.0), 12.0) * 0.045;
 
         float goboRaw = sampleSunlightGobo(uGoboMap, vWorldPos, uTime);
         float goboPool = smoothstep(0.32, 0.86, goboRaw);
-        float goboTint = mix(1.0, mix(0.95, 1.05, goboPool), uGoboEnabled);
+        float goboTint = mix(1.0, mix(0.96, 1.04, goboPool), uGoboEnabled);
 
         float grain = paperFiberGrain(vUv);
-        float paperShade = (0.85 + 0.16 * ndl + 0.04 * ndf) * goboTint;
-        vec3 col = tex.rgb * paperShade + vec3(grain);
+        float paperShade = (0.89 + 0.12 * ndl + 0.04 * ndf) * goboTint;
+        vec3 col = albedo * paperShade + vec3(satinSpec + grain);
 
-        gl_FragColor = vec4(clamp(col, 0.0, 1.0), tex.a * uOpacity);
+        gl_FragColor = vec4(clamp(col, 0.0, 1.0), edgeAlpha * uOpacity);
       }
     `,
   });
@@ -139,7 +152,7 @@ export function createDecalStickerMaterial(
   layerIndex: number,
 ): THREE.ShaderMaterial {
   const goboMap = getSunlightGoboTexture();
-  const offset = -4 - layerIndex * 0.75;
+  const offset = -5 - layerIndex * 0.85;
 
   return new THREE.ShaderMaterial({
     transparent: true,
@@ -160,12 +173,14 @@ export function createDecalStickerMaterial(
       varying vec2 vUv;
       varying vec3 vNormalWorld;
       varying vec3 vWorldPos;
+      varying vec3 vViewDir;
 
       void main() {
         vUv = uv;
         vec4 worldPos = modelMatrix * vec4(position, 1.0);
         vWorldPos = worldPos.xyz;
         vNormalWorld = normalize(mat3(modelMatrix) * normal);
+        vViewDir = normalize(cameraPosition - worldPos.xyz);
         gl_Position = projectionMatrix * viewMatrix * worldPos;
       }
     `,
@@ -179,32 +194,51 @@ export function createDecalStickerMaterial(
       varying vec2 vUv;
       varying vec3 vNormalWorld;
       varying vec3 vWorldPos;
+      varying vec3 vViewDir;
 
       ${SUNLIGHT_GOBO_GLSL}
       ${PAPER_GRAIN_GLSL}
 
       void main() {
         vec4 tex = texture2D(uMap, vUv);
-        if (tex.a < 0.45) discard;
+        // Razor-crisp Allo-style anti-aliased die-cut edge at any zoom level
+        float fw = max(fwidth(tex.a), 0.014);
+        float edgeAlpha = smoothstep(0.42 - fw, 0.42 + fw, tex.a);
+        if (edgeAlpha <= 0.004) discard;
+
+        // Clean border un-premultiplication prevents dark mipmap halo around white vinyl borders
+        vec3 unpremul = clamp(tex.rgb / max(tex.a, 0.18), 0.0, 1.0);
+        vec3 albedo = mix(unpremul, tex.rgb, smoothstep(0.55, 0.94, tex.a));
 
         vec3 n = normalize(vNormalWorld);
+        vec3 v = normalize(vViewDir);
         vec3 sunDir = normalize(vec3(-0.52, 0.68, 0.72));
         vec3 fillDir = normalize(vec3(0.76, 0.22, 0.56));
+        vec3 halfVec = normalize(sunDir + v);
 
         float sunRaw = dot(n, sunDir);
-        float keyL = clamp((sunRaw + 0.36) / 1.36, 0.0, 1.0);
-        float fillL = clamp((dot(n, fillDir) + 0.40) / 1.40, 0.0, 1.0);
+        float keyL = clamp((sunRaw + 0.34) / 1.34, 0.0, 1.0);
+        float fillL = clamp((dot(n, fillDir) + 0.38) / 1.38, 0.0, 1.0);
 
         float goboRaw = sampleSunlightGobo(uGoboMap, vWorldPos, uTime);
         float goboPool = smoothstep(0.32, 0.86, goboRaw);
         float sunFacing = smoothstep(-0.22, 0.30, sunRaw);
-        float goboLight = mix(1.0, mix(0.84, 1.12, goboPool), uGoboEnabled * sunFacing);
+        float goboLight = mix(1.0, mix(0.88, 1.08, goboPool), uGoboEnabled * sunFacing);
 
-        float studioShade = (0.82 + 0.16 * keyL * goboLight + 0.06 * fillL);
+        // Subtle satin-matte vinyl paper sheen + grazing fresnel (tactile, never glossy plastic!)
+        float satinRoll = pow(clamp(dot(n, halfVec), 0.0, 1.0), 11.0) * 0.042 * goboLight;
+        float rimSheen = pow(1.0 - max(dot(n, v), 0.0), 3.4) * 0.045;
+
+        // Crisp bright vinyl reflectance keeps Allo-level punch & crisp warm-white borders
+        float studioShade = (0.87 + 0.14 * keyL * goboLight + 0.05 * fillL);
         float grain = paperFiberGrain(vUv);
 
-        vec3 col = tex.rgb * studioShade + vec3(grain);
-        gl_FragColor = vec4(clamp(col, 0.0, 1.0), tex.a * uOpacity);
+        // Micro 0.2mm physical vinyl edge definition along outer alpha ramp
+        float edgeRim = smoothstep(0.42, 0.78, tex.a) * (1.0 - smoothstep(0.84, 0.99, tex.a));
+        float edgeLift = edgeRim * (sunRaw > 0.0 ? 0.032 : -0.028);
+
+        vec3 col = albedo * studioShade + vec3(satinRoll + rimSheen + grain + edgeLift);
+        gl_FragColor = vec4(clamp(col, 0.0, 1.0), edgeAlpha * uOpacity);
       }
     `,
   });

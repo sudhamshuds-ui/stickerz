@@ -9,7 +9,7 @@ createRoot(document.getElementById('root')!).render(
     <App />
     <Toaster
       position="top-center"
-      offset={64}
+      offset={20}
       toastOptions={{
         style: {
           borderRadius: '9999px',

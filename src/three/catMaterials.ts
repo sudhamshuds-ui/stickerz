@@ -50,41 +50,42 @@ export function createWhiteClayMaterial(): THREE.ShaderMaterial {
         vec3 fillDir = normalize(vec3(0.76, 0.22, 0.56));
         vec3 rimDir  = normalize(vec3(0.18, 0.62, -0.78));
 
-        // Generous wrap-diffuse keeps white clay sculptural and luminous everywhere
+        // Generous yet sculptural wrap-diffuse reveals cute muzzle, eye dimples, ears & paws cleanly
         float sunRaw   = dot(N, sunDir);
-        float sunDiff  = clamp((sunRaw + 0.36) / 1.36, 0.0, 1.0);
-        float fillDiff = clamp((dot(N, fillDir) + 0.40) / 1.40, 0.0, 1.0);
+        float sunDiff  = clamp((sunRaw + 0.24) / 1.24, 0.0, 1.0);
+        float fillDiff = clamp((dot(N, fillDir) + 0.34) / 1.34, 0.0, 1.0);
         float rimDiff  = clamp(dot(N, rimDir), 0.0, 1.0);
         float hemi     = N.y * 0.5 + 0.5;
 
-        // Luminous dappled sunlight gobo pools (Rapture reference levels!):
-        // Shaded foliage pockets stay bright clean porcelain (~0.80), sunlit pools bloom to warm white (~0.99)!
+        // Luminous dappled sunlight gobo pools: airy porcelain shade -> warm sunlit cream highlights
         float goboRaw   = sampleSunlightGobo(uGoboMap, vWorldPos, uTime);
         float goboPool  = smoothstep(0.32, 0.86, goboRaw);
         float sunFacing = smoothstep(-0.22, 0.30, sunRaw);
-        float goboLight = mix(1.0, mix(0.26, 1.42, goboPool), uGoboEnabled * sunFacing);
+        float goboLight = mix(1.0, mix(0.32, 1.38, goboPool), uGoboEnabled * sunFacing);
 
-        // Warm-stone studio ambient & clean sunlit porcelain white clay
-        vec3 baseClay    = vec3(0.975, 0.972, 0.964);
-        vec3 bounceShade = vec3(0.725, 0.718, 0.704); // Airy warm stone-gray bounce matching #DFDCD4 BG
-        vec3 topAmbient  = vec3(0.815, 0.812, 0.804);
-        vec3 sunWarmth   = vec3(1.000, 0.985, 0.950);
+        // Studio softbox porcelain white clay palette (Allo-grade tonal form definition, zero mud!)
+        vec3 baseClay    = vec3(0.978, 0.974, 0.966);
+        vec3 bounceShade = vec3(0.685, 0.678, 0.664); // Sculptural warm-stone bounce matching #DFDCD4
+        vec3 topAmbient  = vec3(0.790, 0.786, 0.778);
+        vec3 sunWarmth   = vec3(1.000, 0.986, 0.954);
 
-        // Subtle soft underside grounding (keeps base sculptural without floor shadows)
-        float bottomAO = mix(0.88, 1.0, smoothstep(-1.02, 0.18, vWorldPos.y));
+        // Soft sculptural underside grounding keeps round belly & paws readable without floor shadows
+        float bottomAO = mix(0.86, 1.0, smoothstep(-1.02, 0.22, vWorldPos.y));
 
         vec3 ambient   = mix(bounceShade, topAmbient, hemi) * bottomAO;
-        vec3 keyLight  = sunWarmth * sunDiff * 0.30 * goboLight;
-        vec3 fillLight = vec3(0.94, 0.935, 0.925) * fillDiff * 0.06;
+        vec3 keyLight  = sunWarmth * sunDiff * 0.33 * goboLight;
+        vec3 fillLight = vec3(0.94, 0.935, 0.925) * fillDiff * 0.065;
 
-        // Delicate matte-porcelain Fresnel rim separating white clay cleanly from #DFDCD4 studio wall
-        float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.2);
-        vec3 rimGlow = vec3(1.0, 0.996, 0.986) * (fresnel * 0.065 + rimDiff * fresnel * 0.05);
+        // Soft studio softbox micro-bloom on bisque porcelain + delicate Fresnel edge separation
+        vec3 halfVec = normalize(sunDir + V);
+        float softSpec = pow(max(dot(N, halfVec), 0.0), 16.0) * 0.055 * goboLight;
+        float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.0);
+        vec3 rimGlow = vec3(1.0, 0.996, 0.988) * (fresnel * 0.075 + rimDiff * fresnel * 0.055);
 
-        vec3 color = baseClay * (ambient + keyLight + fillLight) + rimGlow;
+        vec3 color = baseClay * (ambient + keyLight + fillLight) + vec3(softSpec) + rimGlow;
 
-        // Soft highlight compression so bright sunlit pools stay creamy white and legible
-        color = color / (1.0 + max(color - vec3(0.84), vec3(0.0)) * 0.42);
+        // Gentle highlight compression preserves crisp tonal modeling across muzzle & cheeks
+        color = color / (1.0 + max(color - vec3(0.86), vec3(0.0)) * 0.36);
         color = clamp(color, 0.0, 0.995);
 
         gl_FragColor = vec4(color, 1.0);

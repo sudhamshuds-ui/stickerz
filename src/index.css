@@ -60,25 +60,25 @@ canvas {
 /* Responsive tactile press (instant feedback on pointer-down, Emil & Apple rules) */
 .pressable {
   transition:
-    transform 120ms var(--ease-out),
+    transform 150ms var(--ease-out),
     background-color 150ms ease,
     color 150ms ease,
     opacity 150ms ease;
 }
 
 .pressable:active {
-  transform: scale(0.95);
+  transform: scale(0.97);
 }
 
-/* Sticker dock tile: hover lift gated strictly to fine pointer devices (no sticky touch hover!) */
+/* Sticker dock tile: transparent at rest so die-cut silhouettes float on the glass shelf */
 .sticker-tile {
   transition:
-    transform 160ms var(--ease-out),
+    transform 150ms var(--ease-out),
     background-color 150ms ease;
 }
 
 .sticker-tile:active {
-  transform: scale(0.94);
+  transform: scale(0.97);
 }
 
 .sticker-tile-img {
@@ -87,14 +87,26 @@ canvas {
 
 @media (hover: hover) and (pointer: fine) {
   .sticker-tile:hover {
-    background-color: rgba(31, 30, 28, 0.055);
+    background-color: rgba(31, 30, 28, 0.05);
   }
   .sticker-tile:hover .sticker-tile-img {
-    transform: translateY(-3px) scale(1.05);
+    transform: translateY(-3px) scale(1.06);
   }
 }
 
-/* Base UI tooltip entrance: origin-aware, crisp 125ms ease-out (Emil standard) */
+/* Emil blur-masked crossfade for crisp dock shuffle reorder */
+.shuffle-strip {
+  transition:
+    opacity 160ms var(--ease-out),
+    filter 160ms var(--ease-out);
+}
+
+.shuffle-strip[data-shuffling="true"] {
+  opacity: 0.72;
+  filter: blur(2px);
+}
+
+/* Base UI tooltip entrance: origin-aware, crisp 125ms ease-out + instant subsequent switching */
 .studio-tooltip {
   transform-origin: var(--transform-origin);
   transition:
@@ -105,7 +117,11 @@ canvas {
 .studio-tooltip[data-starting-style],
 .studio-tooltip[data-ending-style] {
   opacity: 0;
-  transform: scale(0.94);
+  transform: scale(0.97);
+}
+
+.studio-tooltip[data-instant] {
+  transition-duration: 0ms;
 }
 
 /* Clean hidden scrollbar for the sticker dock */
@@ -207,6 +223,9 @@ canvas {
   .studio-tooltip[data-starting-style],
   .studio-tooltip[data-ending-style] {
     transform: none;
+  }
+  .shuffle-strip[data-shuffling="true"] {
+    filter: none;
   }
   .forage-outline[data-state="selected"] .forage-outline-fill,
   .forage-outline[data-state="selected"] .forage-outline-shade,

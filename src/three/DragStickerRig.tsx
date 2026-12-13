@@ -5,7 +5,7 @@ import { useStickerStore } from '../store/useStickerStore';
 import { sceneRegistry } from './sceneRegistry';
 import { getStickerTexture } from './textureCache';
 import { createClothStickerMaterial, createDecalStickerMaterial } from './stickerShaders';
-import { buildFastStickerDecal, computeMacroSurfaceNormal } from './fastDecal';
+import { buildFastStickerDecal, computeMacroSurfaceNormal, type DrapedGridMeta } from './fastDecal';
 import {
   createSoftShadowMaterial,
   getStickerSoftShadowTexture,
@@ -125,6 +125,8 @@ function ActiveDragSessionRig({
     isSnapped: session.proximity > 0.5,
     lastHitMs: performance.now(),
     snapBlend: session.proximity,
+    pickupLift: 0, // Smooth 0 -> 1 Allo-style pick-up scale lift on grab!
+    peelLift: session.proximity > 0.5 ? 0 : 1, // Smoothly peels off clay when re-grabbing a stuck sticker!
     smoothLocalPos: new THREE.Vector3(),
     smoothLocalNorm: new THREE.Vector3(0, 0, 1),
     lastBuiltPos: new THREE.Vector3(999, 999, 999),
@@ -207,7 +209,7 @@ function ActiveDragSessionRig({
     };
   }, [session.origin, session.startClientX, session.startClientY]);
 
-  const clampedAspect = Math.min(Math.max(asset.aspect, 0.55), 1.75);
+  const clampedAspect = Math.min(Math.max(asset.aspect, 0.5), 2.4);
   const planeW = session.scale * clampedAspect;
   const planeH = session.scale;
 
@@ -332,11 +334,14 @@ function ActiveDragSessionRig({
     // 3. Smooth blend between floating cloth (0) and hovering curved surface decal + shadow (1)
     const blendTarget = rt.isSnapped ? 1 : 0;
     rt.snapBlend = THREE.MathUtils.damp(rt.snapBlend, blendTarget, 18, delta);
+    rt.pickupLift = THREE.MathUtils.damp(rt.pickupLift, 1, 20, delta);
+    rt.peelLift = THREE.MathUtils.damp(rt.peelLift, 1, 24, delta);
 
     const t = state.clock.elapsedTime;
+    const reduced = sceneRegistry.prefersReducedMotion;
     const goboVal = useStickerStore.getState().sunlightGobo ? 1.0 : 0.0;
 
-    // 4. Update Floating Cloth Mesh (glides down toward cat surface during snap crossfade!)
+    // 4. Update Floating Cloth Mesh (Allo-style 1.065x pick-up lift + glides down during snap!)
     if (clothMesh) {
       const clothAlpha = Math.max(0, 1 - rt.snapBlend * 1.25);
       clothMesh.visible = clothAlpha > 0.01;
@@ -357,14 +362,15 @@ function ActiveDragSessionRig({
         clothMesh.position.copy(rt.smoothClothPos);
         clothMesh.quaternion.copy(camera.quaternion);
         clothMesh.rotateZ(session.twist * 0.45);
-        clothMesh.scale.setScalar(1.0 + (1 - clothAlpha) * -0.04);
+        const airLiftScale = reduced ? 1.0 : 1.0 + rt.pickupLift * 0.065 * clothAlpha;
+        clothMesh.scale.setScalar(airLiftScale);
 
         rt.smoothVel.lerp(sceneRegistry.pointerVelocity, 1 - Math.exp(-14 * delta));
         clothMaterial.uniforms.uDragVel.value.copy(rt.smoothVel);
-        clothMaterial.uniforms.uWaveStrength.value = 1.1 * (1 - rt.snapBlend * 0.7);
+        clothMaterial.uniforms.uWaveStrength.value = reduced ? 0.1 : 1.1 * (1 - rt.snapBlend * 0.7);
         clothMaterial.uniforms.uOpacity.value = clothAlpha;
         clothMaterial.uniforms.uGoboEnabled.value = goboVal;
-        clothMaterial.uniforms.uTime.value = t;
+        clothMaterial.uniforms.uTime.value = reduced ? 0 : t;
       }
     }
 
@@ -391,14 +397,15 @@ function ActiveDragSessionRig({
           rt.lastBuiltPos.copy(rt.smoothLocalPos);
           rt.lastBuiltNorm.copy(rt.smoothLocalNorm);
 
+          // Build flush at surface (0.011) so peelLift can smoothly lift it 0 -> HOVER_LIFT_HEIGHT!
           const nextDecalGeo = buildFastStickerDecal(
             modelMesh,
             rt.smoothLocalPos,
             rt.smoothLocalNorm,
             asset.aspect,
-            session.scale * 1.015,
+            session.scale * (reduced ? 1.0 : 1.028),
             session.twist,
-            HOVER_LIFT_HEIGHT,
+            0.011,
             { segments: 20, skipMacroSmooth: true },
           );
           const nextShadowGeo = buildFastStickerDecal(
@@ -408,7 +415,7 @@ function ActiveDragSessionRig({
             asset.aspect,
             session.scale * SHADOW_SCALE_MULT,
             session.twist,
-            0.0045,
+            0.005,
             { segments: 18, skipMacroSmooth: true },
           );
 
@@ -420,11 +427,28 @@ function ActiveDragSessionRig({
           shadowMesh.geometry = nextShadowGeo;
         }
 
-        decalMaterial.uniforms.uOpacity.value = decalAlpha * 0.96;
+        // Smooth peel-off elevation along outward drape normals when grabbing a stuck sticker
+        const activeGeo = currentDecalGeoRef.current;
+        const gridMeta = activeGeo?.userData?.gridMeta as DrapedGridMeta | undefined;
+        if (activeGeo && gridMeta) {
+          const posAttr = activeGeo.attributes.position;
+          const pArr = posAttr.array as Float32Array;
+          const bp = gridMeta.basePos;
+          const ld = gridMeta.liftDir;
+          const liveLift = (HOVER_LIFT_HEIGHT - 0.011) * rt.peelLift;
+          for (let i = 0; i < pArr.length; i += 3) {
+            pArr[i] = bp[i] + ld[i] * liveLift;
+            pArr[i + 1] = bp[i + 1] + ld[i + 1] * liveLift;
+            pArr[i + 2] = bp[i + 2] + ld[i + 2] * liveLift;
+          }
+          posAttr.needsUpdate = true;
+        }
+
+        decalMaterial.uniforms.uOpacity.value = decalAlpha * 0.98;
         decalMaterial.uniforms.uGoboEnabled.value = goboVal;
         decalMaterial.uniforms.uTime.value = t;
 
-        shadowMaterial.uniforms.uOpacity.value = decalAlpha;
+        shadowMaterial.uniforms.uOpacity.value = decalAlpha * rt.peelLift;
       }
     }
   });

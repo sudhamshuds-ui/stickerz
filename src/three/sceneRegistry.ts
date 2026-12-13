@@ -34,6 +34,11 @@ type OutlineListener = (payload: OutlinePayload) => void;
 const anchorListeners = new Set<AnchorListener>();
 const outlineListeners = new Set<OutlineListener>();
 
+const reducedMotionQuery =
+  typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    ? window.matchMedia('(prefers-reduced-motion: reduce)')
+    : null;
+
 /**
  * High-frequency mutable registry shared between R3F's 60fps render loop
  * and lightweight DOM overlays (zero-jitter Forage SVG outline, DeletePill, interaction state).
@@ -44,6 +49,9 @@ export const sceneRegistry = {
   modelBoundingRadius: 1.38,
   camera: null as THREE.Camera | null,
   canvasEl: null as HTMLCanvasElement | null,
+
+  /** Live prefers-reduced-motion media query state for WebGL 60fps loops (Apple §14) */
+  prefersReducedMotion: reducedMotionQuery?.matches ?? false,
 
   pointerClientX: 0,
   pointerClientY: 0,
@@ -105,3 +113,7 @@ export const sceneRegistry = {
     }
   },
 };
+
+reducedMotionQuery?.addEventListener?.('change', (e) => {
+  sceneRegistry.prefersReducedMotion = e.matches;
+});

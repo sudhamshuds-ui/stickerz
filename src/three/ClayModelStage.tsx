@@ -118,6 +118,7 @@ export function ClayModelStage({ modelUrl }: ClayModelStageProps) {
       now - sceneRegistry.lastInteractionAt < INTERACTION_PAUSE_GRACE_MS;
 
     const shouldPause =
+      sceneRegistry.prefersReducedMotion ||
       sceneRegistry.isOrbiting ||
       sceneRegistry.hoveredStickerId !== null ||
       store.dragSession !== null ||

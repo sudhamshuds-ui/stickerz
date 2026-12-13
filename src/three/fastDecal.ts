@@ -425,7 +425,7 @@ export function buildFastStickerDecal(
   const cols = segs + 1;
   const vertCount = cols * cols;
 
-  const clampedAspect = Math.min(Math.max(aspect, 0.55), 1.75);
+  const clampedAspect = Math.min(Math.max(aspect, 0.5), 2.4);
   const projW = scale * clampedAspect;
   const projH = scale;
   const maxSpan = Math.max(projW, projH);
@@ -531,8 +531,9 @@ export function buildFastStickerDecal(
 
   const centerDepth = hitValid[seedIdx] ? rawDepth[seedIdx] : startLift;
   const cellStep = maxSpan / segs;
-  const maxStepJump = Math.max(0.088, cellStep * 4.2);
-  const maxTotalDelta = Math.max(0.55, maxSpan * 0.72);
+  const maxDropBack = Math.max(0.088, cellStep * 4.2); // Blocks falling off body silhouette onto tail behind
+  const maxProtrudeForward = Math.max(0.28, maxSpan * 0.42); // Always accepts protruding bumps like muzzle/nose!
+  const maxTotalDelta = Math.max(0.58, maxSpan * 0.75);
 
   if (hitValid[seedIdx]) {
     const queue = new Int32Array(vertCount);
@@ -555,8 +556,10 @@ export function buildFastStickerDecal(
         const nIdx = ny * cols + nx;
         if (accepted[nIdx] || !hitValid[nIdx]) continue;
         const nd = rawDepth[nIdx];
+        const delta = nd - curD; // positive = deeper behind; negative = protruding closer toward sticker
         if (
-          Math.abs(nd - curD) <= maxStepJump &&
+          delta <= maxDropBack &&
+          -delta <= maxProtrudeForward &&
           Math.abs(nd - centerDepth) <= maxTotalDelta
         ) {
           accepted[nIdx] = 1;

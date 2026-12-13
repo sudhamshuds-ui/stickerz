@@ -67,11 +67,15 @@ export function DeletePill() {
             }
             exit={
               prefersReducedMotion
-                ? { opacity: 0 }
-                : { opacity: 0, transform: 'translateY(4px) scale(0.94)' }
+                ? { opacity: 0, transition: { duration: 0.11, ease: [0.23, 1, 0.32, 1] } }
+                : {
+                    opacity: 0,
+                    transform: 'translateY(3px) scale(0.95)',
+                    transition: { duration: 0.11, ease: [0.23, 1, 0.32, 1] },
+                  }
             }
             transition={{
-              duration: 0.15,
+              duration: 0.16,
               ease: [0.23, 1, 0.32, 1],
             }}
             className="pointer-events-auto pb-2"
