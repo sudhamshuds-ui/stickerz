@@ -44,7 +44,7 @@ export function FloatingStickerMesh({ sticker, asset }: FloatingStickerMeshProps
     };
   }, [material]);
 
-  const clampedAspect = Math.min(Math.max(asset.aspect, 0.5), 2.4);
+  const clampedAspect = Math.min(Math.max(asset.aspect, 0.55), 1.75);
   const planeW = sticker.scale * clampedAspect;
   const planeH = sticker.scale;
 
@@ -100,41 +100,32 @@ export function FloatingStickerMesh({ sticker, asset }: FloatingStickerMeshProps
     if (isActivelyMoving) return;
 
     const t = state.clock.elapsedTime;
-    const reduced = sceneRegistry.prefersReducedMotion;
     const [ph, freqMult, speedMult] = sticker.floating.waveSeed;
     const [bx, by, bz] = sticker.floating.position;
 
-    // Unique gentle weightless drift per sticker seed (stills calmly under prefers-reduced-motion)
-    if (reduced) {
-      targetPos.set(bx, by, bz);
-    } else {
-      targetPos.set(
-        bx + Math.sin(t * 0.65 * speedMult + ph) * 0.085,
-        by + Math.cos(t * 0.85 * speedMult + ph * 1.3) * 0.105,
-        bz + Math.sin(t * 0.55 * freqMult + ph * 0.7) * 0.06,
-      );
-    }
+    // Unique gentle weightless drift per sticker seed
+    targetPos.set(
+      bx + Math.sin(t * 0.65 * speedMult + ph) * 0.085,
+      by + Math.cos(t * 0.85 * speedMult + ph * 1.3) * 0.105,
+      bz + Math.sin(t * 0.55 * freqMult + ph * 0.7) * 0.06,
+    );
     mesh.position.lerp(targetPos, 1 - Math.exp(-7 * delta));
 
     // ALWAYS face camera (never flips to back!) + delicate organic paper sway in camera space
     mesh.quaternion.copy(state.camera.quaternion);
-    if (!reduced) {
-      mesh.rotateX(Math.sin(t * 0.8 * speedMult + ph) * 0.11);
-      mesh.rotateY(Math.cos(t * 0.65 * speedMult + ph * 1.15) * 0.14);
-      mesh.rotateZ(sticker.floating.twist + Math.sin(t * 0.5 * speedMult + ph * 0.6) * 0.05);
-    } else {
-      mesh.rotateZ(sticker.floating.twist);
-    }
+    mesh.rotateX(Math.sin(t * 0.8 * speedMult + ph) * 0.11);
+    mesh.rotateY(Math.cos(t * 0.65 * speedMult + ph * 1.15) * 0.14);
+    mesh.rotateZ(sticker.floating.twist + Math.sin(t * 0.5 * speedMult + ph * 0.6) * 0.05);
 
     const ageMs = performance.now() - sticker.settledAt;
-    const settleBoost = !reduced && ageMs < 200 ? Math.sin((ageMs / 200) * Math.PI) * 0.04 : 0;
-    const targetScale = (hovered ? 1.03 : 1.0) + settleBoost;
+    const settleBoost = ageMs < 200 ? Math.sin((ageMs / 200) * Math.PI) * 0.04 : 0;
+    const targetScale = (hovered ? 1.025 : 1.0) + settleBoost;
     const nextS = THREE.MathUtils.damp(mesh.scale.x, targetScale, 14, delta);
     mesh.scale.setScalar(nextS);
 
-    material.uniforms.uTime.value = reduced ? 0 : t;
+    material.uniforms.uTime.value = t;
     material.uniforms.uGoboEnabled.value = useStickerStore.getState().sunlightGobo ? 1.0 : 0.0;
-    material.uniforms.uWaveStrength.value = reduced ? 0.08 : 1.0;
+    material.uniforms.uWaveStrength.value = 1.0;
   });
 
   const handlePointerDown = (e: ThreeEvent<PointerEvent>) => {

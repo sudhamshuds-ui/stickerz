@@ -4,7 +4,9 @@ import { ThreeEvent, useFrame } from '@react-three/fiber';
 import { useStickerStore } from '../store/useStickerStore';
 import { sceneRegistry } from './sceneRegistry';
 import { getStickerTexture } from './textureCache';
-import { buildFastStickerDecal, type DrapedGridMeta } from './fastDecal';
+import type { DrapedGridMeta } from './fastDecal';
+import { buildGeodesicStickerDecal, stickerWalkRadius } from './geodesicDecal';
+import { HOVER_LIFT_HEIGHT, stuckSurfaceLift } from './stickerLift';
 import { createDecalStickerMaterial } from './stickerShaders';
 import {
   createSoftShadowMaterial,
@@ -18,8 +20,8 @@ import {
 } from './stickerContours';
 import type { PlacedSticker, StickerAsset } from '../types/stickers';
 
-const INITIAL_HOVER_OFFSET = 0.032; // Matches DragStickerRig hover gap above flush basePos (0.042 - 0.010)
-const SPRING_OMEGA = 24.0; // Apple critically-damped spring (zeta = 1.0, crisp ~0.22s settle!)
+const PRESS_DOWN_MS = 210; // Tactile press-down from hover height into flush surface contact
+const INITIAL_HOVER_OFFSET = HOVER_LIFT_HEIGHT; // EXACTLY the drag preview's hover, so release never jumps
 
 interface StuckStickerDecalProps {
   sticker: PlacedSticker;
@@ -77,9 +79,21 @@ export function StuckStickerDecal({
     if (!stuck) return null;
     const localPos = new THREE.Vector3(...stuck.localPosition);
     const localNorm = new THREE.Vector3(...stuck.localNormal);
-    const lift = 0.0105 + Math.min(sticker.layerIndex, 40) * 0.0014;
+    const lift = stuckSurfaceLift(sticker.layerIndex);
+    const walkRadius = stickerWalkRadius(asset.aspect, sticker.scale);
 
-    const geo = buildFastStickerDecal(
+    // Shadow first: it is the bigger footprint, so the decal reuses the same geodesic walk
+    const shadowGeo = buildGeodesicStickerDecal(
+      targetMesh,
+      localPos,
+      localNorm,
+      asset.aspect,
+      sticker.scale * SHADOW_SCALE_MULT,
+      stuck.twist,
+      0.004,
+      { segments: 20, walkRadius },
+    );
+    const geo = buildGeodesicStickerDecal(
       targetMesh,
       localPos,
       localNorm,
@@ -87,17 +101,7 @@ export function StuckStickerDecal({
       sticker.scale,
       stuck.twist,
       lift,
-      { segments: 44, skipMacroSmooth: true },
-    );
-    const shadowGeo = buildFastStickerDecal(
-      targetMesh,
-      localPos,
-      localNorm,
-      asset.aspect,
-      sticker.scale * SHADOW_SCALE_MULT,
-      stuck.twist,
-      0.005,
-      { segments: 20, skipMacroSmooth: true },
+      { segments: 44, walkRadius },
     );
 
     const meta = geo.userData.gridMeta as DrapedGridMeta | undefined;
@@ -108,12 +112,7 @@ export function StuckStickerDecal({
 
     // Start freshly dropped sticker cleanly at hover height on frame 0 (zero flash at flush!)
     const posAttr = geo.attributes.position;
-    if (
-      posAttr &&
-      liftDir &&
-      !sceneRegistry.prefersReducedMotion &&
-      performance.now() - sticker.settledAt < 260
-    ) {
+    if (posAttr && liftDir && performance.now() - sticker.settledAt < PRESS_DOWN_MS) {
       const pArr = posAttr.array as Float32Array;
       for (let i = 0; i < pArr.length; i += 3) {
         pArr[i] = basePos[i] + liftDir[i] * INITIAL_HOVER_OFFSET;
@@ -199,22 +198,12 @@ export function StuckStickerDecal({
     };
   }, [hovered, sticker.id]);
 
-  const springRef = useRef({
-    lift: INITIAL_HOVER_OFFSET,
-    vel: -0.14, // Gentle downward press velocity on drop
-    done: false,
-  });
+  const settledPressDoneRef = useRef(false);
   useEffect(() => {
-    const isFresh =
-      !sceneRegistry.prefersReducedMotion && performance.now() - sticker.settledAt < 260;
-    springRef.current = {
-      lift: isFresh ? INITIAL_HOVER_OFFSET : 0,
-      vel: isFresh ? -0.14 : 0,
-      done: !isFresh,
-    };
+    settledPressDoneRef.current = false;
   }, [sticker.settledAt, decalData]);
 
-  useFrame((state, delta) => {
+  useFrame((state) => {
     const mesh = meshRef.current;
     const shadowMesh = shadowMeshRef.current;
     if (!mesh || !stuck || !decalData) return;
@@ -229,18 +218,12 @@ export function StuckStickerDecal({
     material.uniforms.uTime.value = state.clock.elapsedTime;
     material.uniforms.uGoboEnabled.value = store.sunlightGobo ? 1.0 : 0.0;
 
-    // Apple critically-damped spring press-down (zeta = 1.0) -> flush onto clay + soft shadow melt-out!
-    const sp = springRef.current;
-    if (!sp.done) {
-      const dt = Math.min(delta, 0.05);
-      // Critically damped spring ODE: x'' + 2*w*x' + w^2*x = 0
-      const accel = -SPRING_OMEGA * SPRING_OMEGA * sp.lift - 2 * SPRING_OMEGA * sp.vel;
-      sp.vel += accel * dt;
-      sp.lift = Math.max(0, sp.lift + sp.vel * dt);
-
-      const settled = sp.lift < 0.00025 && Math.abs(sp.vel) < 0.004;
-      const remainLift = settled ? 0 : sp.lift;
-      const progress = 1 - remainLift / INITIAL_HOVER_OFFSET;
+    // Tactile press-down settle from hover height -> flush onto clay + soft shadow melt-out!
+    if (!settledPressDoneRef.current) {
+      const elapsed = performance.now() - sticker.settledAt;
+      const t = Math.min(1, elapsed / PRESS_DOWN_MS);
+      const eased = 1 - Math.pow(1 - t, 3.2);
+      const remainLift = INITIAL_HOVER_OFFSET * (1 - eased);
 
       const posAttr = decalData.geo.attributes.position;
       const basePos = decalData.basePos;
@@ -256,16 +239,16 @@ export function StuckStickerDecal({
         posAttr.needsUpdate = true;
       }
 
-      material.uniforms.uOpacity.value = 0.98 + 0.02 * progress;
+      material.uniforms.uOpacity.value = 0.96 + 0.04 * eased;
 
       if (shadowMesh) {
-        const shadowFade = 1 - progress;
+        const shadowFade = 1 - eased;
         shadowMesh.visible = shadowFade > 0.015;
-        shadowMaterial.uniforms.uOpacity.value = shadowFade * 0.92;
+        shadowMaterial.uniforms.uOpacity.value = shadowFade * 0.9;
       }
 
-      if (settled) {
-        sp.done = true;
+      if (t >= 1) {
+        settledPressDoneRef.current = true;
         if (shadowMesh) shadowMesh.visible = false;
       }
     } else if (shadowMesh && shadowMesh.visible) {

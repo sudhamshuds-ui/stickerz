@@ -17,8 +17,10 @@ interface MeshBVH {
   nodeMeta: Int32Array;
 }
 
-interface RayHit {
+export interface RayHit {
   t: number;
+  /** Index of the hit triangle in the source geometry's triangle order */
+  tri: number;
   hx: number;
   hy: number;
   hz: number;
@@ -240,7 +242,7 @@ function intersectAABB(
   return Infinity;
 }
 
-function raycastBVH(
+export function raycastBVH(
   bvh: MeshBVH,
   ox: number,
   oy: number,
@@ -330,6 +332,7 @@ function raycastBVH(
   if (hitTri < 0) return false;
 
   out.t = bestT;
+  out.tri = hitTri / 12;
   out.hx = ox + dx * bestT;
   out.hy = oy + dy * bestT;
   out.hz = oz + dz * bestT;
@@ -339,7 +342,7 @@ function raycastBVH(
   return true;
 }
 
-const tmpHit: RayHit = { t: 0, hx: 0, hy: 0, hz: 0, nx: 0, ny: 0, nz: 1 };
+const tmpHit: RayHit = { t: 0, tri: -1, hx: 0, hy: 0, hz: 0, nx: 0, ny: 0, nz: 1 };
 
 /**
  * Samples a local 9-point neighborhood around `localPos` so small sculpted features
@@ -425,7 +428,7 @@ export function buildFastStickerDecal(
   const cols = segs + 1;
   const vertCount = cols * cols;
 
-  const clampedAspect = Math.min(Math.max(aspect, 0.5), 2.4);
+  const clampedAspect = Math.min(Math.max(aspect, 0.55), 1.75);
   const projW = scale * clampedAspect;
   const projH = scale;
   const maxSpan = Math.max(projW, projH);
@@ -531,9 +534,8 @@ export function buildFastStickerDecal(
 
   const centerDepth = hitValid[seedIdx] ? rawDepth[seedIdx] : startLift;
   const cellStep = maxSpan / segs;
-  const maxDropBack = Math.max(0.088, cellStep * 4.2); // Blocks falling off body silhouette onto tail behind
-  const maxProtrudeForward = Math.max(0.28, maxSpan * 0.42); // Always accepts protruding bumps like muzzle/nose!
-  const maxTotalDelta = Math.max(0.58, maxSpan * 0.75);
+  const maxStepJump = Math.max(0.088, cellStep * 4.2);
+  const maxTotalDelta = Math.max(0.55, maxSpan * 0.72);
 
   if (hitValid[seedIdx]) {
     const queue = new Int32Array(vertCount);
@@ -556,10 +558,8 @@ export function buildFastStickerDecal(
         const nIdx = ny * cols + nx;
         if (accepted[nIdx] || !hitValid[nIdx]) continue;
         const nd = rawDepth[nIdx];
-        const delta = nd - curD; // positive = deeper behind; negative = protruding closer toward sticker
         if (
-          delta <= maxDropBack &&
-          -delta <= maxProtrudeForward &&
+          Math.abs(nd - curD) <= maxStepJump &&
           Math.abs(nd - centerDepth) <= maxTotalDelta
         ) {
           accepted[nIdx] = 1;

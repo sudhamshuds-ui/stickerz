@@ -5,7 +5,9 @@ import { useStickerStore } from '../store/useStickerStore';
 import { sceneRegistry } from './sceneRegistry';
 import { getStickerTexture } from './textureCache';
 import { createClothStickerMaterial, createDecalStickerMaterial } from './stickerShaders';
-import { buildFastStickerDecal, computeMacroSurfaceNormal, type DrapedGridMeta } from './fastDecal';
+import { computeMacroSurfaceNormal, type DrapedGridMeta } from './fastDecal';
+import { buildGeodesicStickerDecal, stickerWalkRadius } from './geodesicDecal';
+import { HOVER_LIFT_HEIGHT, stuckSurfaceLift } from './stickerLift';
 import {
   createSoftShadowMaterial,
   getStickerSoftShadowTexture,
@@ -16,7 +18,7 @@ import type { DragSession, SnapPreview, StickerAsset, Vec3 } from '../types/stic
 
 const DRAG_MOVE_THRESHOLD_PX = 5;
 const DETACH_HYSTERESIS_MS = 70; // Prevents jittery snap-in/snap-out flicker on cat silhouette edge!
-const HOVER_LIFT_HEIGHT = 0.042; // Crisp hover gap above clay so soft Gaussian shadow reads physically!
+const PEEL_RATE = 16; // How fast a re-grabbed stuck sticker peels up to hover height
 
 /**
  * 100% Imperative 60fps Drag & Stick Rig:
@@ -125,14 +127,20 @@ function ActiveDragSessionRig({
     isSnapped: session.proximity > 0.5,
     lastHitMs: performance.now(),
     snapBlend: session.proximity,
-    pickupLift: 0, // Smooth 0 -> 1 Allo-style pick-up scale lift on grab!
-    peelLift: session.proximity > 0.5 ? 0 : 1, // Smoothly peels off clay when re-grabbing a stuck sticker!
     smoothLocalPos: new THREE.Vector3(),
     smoothLocalNorm: new THREE.Vector3(0, 0, 1),
     lastBuiltPos: new THREE.Vector3(999, 999, 999),
     lastBuiltNorm: new THREE.Vector3(0, 0, 1),
     latestSnap: null as SnapPreview | null,
     prevClient: null as { x: number; y: number } | null,
+    /** 0 = flush on the clay, 1 = full hover height (peels up when re-grabbing a stuck sticker) */
+    hover: 1,
+    /** Screen-space offset (px) from pointer to the sticker's center, kept for the whole drag */
+    grabOffsetX: 0,
+    grabOffsetY: 0,
+    grabInit: false,
+    /** Layer the sticker will get when dropped (its preview rests at that exact height) */
+    targetLift: stuckSurfaceLift(useStickerStore.getState().nextLayerIndex),
   });
 
   // Global pointer tracking for this drag session
@@ -209,7 +217,7 @@ function ActiveDragSessionRig({
     };
   }, [session.origin, session.startClientX, session.startClientY]);
 
-  const clampedAspect = Math.min(Math.max(asset.aspect, 0.5), 2.4);
+  const clampedAspect = Math.min(Math.max(asset.aspect, 0.55), 1.75);
   const planeW = session.scale * clampedAspect;
   const planeH = session.scale;
 
@@ -234,9 +242,16 @@ function ActiveDragSessionRig({
     const rect = gl.domElement.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
 
+    // First moving frame of a re-grab: start exactly where the sticker already is
+    // (no snap of its center to the cursor, no fly-in from the cat's middle)
+    if (!rt.grabInit) {
+      rt.grabInit = true;
+      initGrabFromExisting(rt, session, camera, rect);
+    }
+
     ndc.set(
-      ((sceneRegistry.pointerClientX - rect.left) / rect.width) * 2 - 1,
-      -((sceneRegistry.pointerClientY - rect.top) / rect.height) * 2 + 1,
+      ((sceneRegistry.pointerClientX + rt.grabOffsetX - rect.left) / rect.width) * 2 - 1,
+      -((sceneRegistry.pointerClientY + rt.grabOffsetY - rect.top) / rect.height) * 2 + 1,
     );
     raycaster.setFromCamera(ndc, camera);
 
@@ -317,9 +332,11 @@ function ActiveDragSessionRig({
         rt.lastHitWorldPos.copy(hit.point);
         rt.lastHitWorldNorm.copy(hitWorldNorm);
 
+        const shown = currentDecalGeoRef.current ? rt.lastBuiltPos : rt.smoothLocalPos;
+        const shownN = currentDecalGeoRef.current ? rt.lastBuiltNorm : rt.smoothLocalNorm;
         rt.latestSnap = {
-          localPosition: [rt.smoothLocalPos.x, rt.smoothLocalPos.y, rt.smoothLocalPos.z],
-          localNormal: [rt.smoothLocalNorm.x, rt.smoothLocalNorm.y, rt.smoothLocalNorm.z],
+          localPosition: [shown.x, shown.y, shown.z],
+          localNormal: [shownN.x, shownN.y, shownN.z],
           worldPosition: [hit.point.x, hit.point.y, hit.point.z],
           worldNormal: [hitWorldNorm.x, hitWorldNorm.y, hitWorldNorm.z],
           twist: session.twist,
@@ -334,14 +351,12 @@ function ActiveDragSessionRig({
     // 3. Smooth blend between floating cloth (0) and hovering curved surface decal + shadow (1)
     const blendTarget = rt.isSnapped ? 1 : 0;
     rt.snapBlend = THREE.MathUtils.damp(rt.snapBlend, blendTarget, 18, delta);
-    rt.pickupLift = THREE.MathUtils.damp(rt.pickupLift, 1, 20, delta);
-    rt.peelLift = THREE.MathUtils.damp(rt.peelLift, 1, 24, delta);
+    rt.hover = THREE.MathUtils.damp(rt.hover, 1, PEEL_RATE, delta);
 
     const t = state.clock.elapsedTime;
-    const reduced = sceneRegistry.prefersReducedMotion;
     const goboVal = useStickerStore.getState().sunlightGobo ? 1.0 : 0.0;
 
-    // 4. Update Floating Cloth Mesh (Allo-style 1.065x pick-up lift + glides down during snap!)
+    // 4. Update Floating Cloth Mesh (glides down toward cat surface during snap crossfade!)
     if (clothMesh) {
       const clothAlpha = Math.max(0, 1 - rt.snapBlend * 1.25);
       clothMesh.visible = clothAlpha > 0.01;
@@ -362,15 +377,14 @@ function ActiveDragSessionRig({
         clothMesh.position.copy(rt.smoothClothPos);
         clothMesh.quaternion.copy(camera.quaternion);
         clothMesh.rotateZ(session.twist * 0.45);
-        const airLiftScale = reduced ? 1.0 : 1.0 + rt.pickupLift * 0.065 * clothAlpha;
-        clothMesh.scale.setScalar(airLiftScale);
+        clothMesh.scale.setScalar(1.0 + (1 - clothAlpha) * -0.04);
 
         rt.smoothVel.lerp(sceneRegistry.pointerVelocity, 1 - Math.exp(-14 * delta));
         clothMaterial.uniforms.uDragVel.value.copy(rt.smoothVel);
-        clothMaterial.uniforms.uWaveStrength.value = reduced ? 0.1 : 1.1 * (1 - rt.snapBlend * 0.7);
+        clothMaterial.uniforms.uWaveStrength.value = 1.1 * (1 - rt.snapBlend * 0.7);
         clothMaterial.uniforms.uOpacity.value = clothAlpha;
         clothMaterial.uniforms.uGoboEnabled.value = goboVal;
-        clothMaterial.uniforms.uTime.value = reduced ? 0 : t;
+        clothMaterial.uniforms.uTime.value = t;
       }
     }
 
@@ -390,34 +404,41 @@ function ActiveDragSessionRig({
         shadowMesh.matrix.copy(modelMesh.matrixWorld);
         shadowMesh.matrixWorld.copy(modelMesh.matrixWorld);
 
-        // Rebuild draped preview & silky Gaussian shadow imperatively ONLY when pointer glided > 0.008 units!
+        // Rebuild the geodesic preview drape whenever the sticker glides a few mm. It rests at
+        // the exact height the stuck decal will have, then is lifted by `hover` per frame.
         const movedDist = rt.smoothLocalPos.distanceTo(rt.lastBuiltPos);
         const normDelta = 1 - rt.smoothLocalNorm.dot(rt.lastBuiltNorm);
-        if (directHit && (movedDist > 0.008 || normDelta > 0.004 || !currentDecalGeoRef.current)) {
+        if (directHit && (movedDist > 0.003 || normDelta > 0.002 || !currentDecalGeoRef.current)) {
           rt.lastBuiltPos.copy(rt.smoothLocalPos);
           rt.lastBuiltNorm.copy(rt.smoothLocalNorm);
 
-          // Build flush at surface (0.011) so peelLift can smoothly lift it 0 -> HOVER_LIFT_HEIGHT!
-          const nextDecalGeo = buildFastStickerDecal(
-            modelMesh,
-            rt.smoothLocalPos,
-            rt.smoothLocalNorm,
-            asset.aspect,
-            session.scale * (reduced ? 1.0 : 1.028),
-            session.twist,
-            0.011,
-            { segments: 20, skipMacroSmooth: true },
-          );
-          const nextShadowGeo = buildFastStickerDecal(
+          const walkRadius = stickerWalkRadius(asset.aspect, session.scale);
+          const nextShadowGeo = buildGeodesicStickerDecal(
             modelMesh,
             rt.smoothLocalPos,
             rt.smoothLocalNorm,
             asset.aspect,
             session.scale * SHADOW_SCALE_MULT,
             session.twist,
-            0.005,
-            { segments: 18, skipMacroSmooth: true },
+            0.004,
+            { segments: 18, walkRadius },
           );
+          const nextDecalGeo = buildGeodesicStickerDecal(
+            modelMesh,
+            rt.smoothLocalPos,
+            rt.smoothLocalNorm,
+            asset.aspect,
+            session.scale,
+            session.twist,
+            rt.targetLift,
+            { segments: 24, walkRadius },
+          );
+          // Snap the drop target to what is actually shown, so release never shifts it
+          rt.latestSnap = {
+            ...(rt.latestSnap as SnapPreview),
+            localPosition: [rt.lastBuiltPos.x, rt.lastBuiltPos.y, rt.lastBuiltPos.z],
+            localNormal: [rt.lastBuiltNorm.x, rt.lastBuiltNorm.y, rt.lastBuiltNorm.z],
+          };
 
           currentDecalGeoRef.current?.dispose();
           currentShadowGeoRef.current?.dispose();
@@ -427,7 +448,7 @@ function ActiveDragSessionRig({
           shadowMesh.geometry = nextShadowGeo;
         }
 
-        // Smooth peel-off elevation along outward drape normals when grabbing a stuck sticker
+        // Lift the resting drape along its smooth surface normals by the live hover height
         const activeGeo = currentDecalGeoRef.current;
         const gridMeta = activeGeo?.userData?.gridMeta as DrapedGridMeta | undefined;
         if (activeGeo && gridMeta) {
@@ -435,20 +456,16 @@ function ActiveDragSessionRig({
           const pArr = posAttr.array as Float32Array;
           const bp = gridMeta.basePos;
           const ld = gridMeta.liftDir;
-          const liveLift = (HOVER_LIFT_HEIGHT - 0.011) * rt.peelLift;
-          for (let i = 0; i < pArr.length; i += 3) {
-            pArr[i] = bp[i] + ld[i] * liveLift;
-            pArr[i + 1] = bp[i + 1] + ld[i + 1] * liveLift;
-            pArr[i + 2] = bp[i + 2] + ld[i + 2] * liveLift;
-          }
+          const h = HOVER_LIFT_HEIGHT * rt.hover;
+          for (let i = 0; i < pArr.length; i++) pArr[i] = bp[i] + ld[i] * h;
           posAttr.needsUpdate = true;
         }
 
-        decalMaterial.uniforms.uOpacity.value = decalAlpha * 0.98;
+        decalMaterial.uniforms.uOpacity.value = decalAlpha * 0.96;
         decalMaterial.uniforms.uGoboEnabled.value = goboVal;
         decalMaterial.uniforms.uTime.value = t;
 
-        shadowMaterial.uniforms.uOpacity.value = decalAlpha * rt.peelLift;
+        shadowMaterial.uniforms.uOpacity.value = decalAlpha * rt.hover;
       }
     }
   });
@@ -475,6 +492,69 @@ function ActiveDragSessionRig({
       />
     </>
   );
+}
+
+type DragRuntime = {
+  worldPos: THREE.Vector3;
+  smoothClothPos: THREE.Vector3;
+  initializedPos: boolean;
+  isSnapped: boolean;
+  snapBlend: number;
+  smoothLocalPos: THREE.Vector3;
+  smoothLocalNorm: THREE.Vector3;
+  hover: number;
+  grabOffsetX: number;
+  grabOffsetY: number;
+  targetLift: number;
+};
+
+const _proj = new THREE.Vector3();
+
+/**
+ * Seeds a re-grab (origin 'scene') from the sticker's current pose so the pickup is seamless:
+ *  - keeps the screen offset between cursor and sticker center (it does not jump to the cursor)
+ *  - stuck: preview starts at the exact stuck spot, flush (hover = 0), then peels up
+ *  - floating: cloth starts exactly where the floating mesh is drifting
+ */
+function initGrabFromExisting(
+  rt: DragRuntime,
+  session: DragSession,
+  camera: THREE.Camera,
+  rect: DOMRect,
+) {
+  if (session.origin !== 'scene' || !session.stickerId) return;
+  const sticker = useStickerStore.getState().placedStickers.find((s) => s.id === session.stickerId);
+  if (!sticker) return;
+
+  let haveCenter = false;
+  if (sticker.mode === 'stuck' && sticker.stuck && sceneRegistry.modelMesh) {
+    const mesh = sceneRegistry.modelMesh;
+    mesh.updateWorldMatrix(true, false);
+    rt.smoothLocalPos.set(...sticker.stuck.localPosition);
+    rt.smoothLocalNorm.set(...sticker.stuck.localNormal).normalize();
+    rt.isSnapped = true;
+    rt.snapBlend = 1;
+    rt.hover = 0;
+    rt.targetLift = stuckSurfaceLift(sticker.layerIndex);
+    _proj.copy(rt.smoothLocalPos).applyMatrix4(mesh.matrixWorld);
+    haveCenter = true;
+  } else if (sticker.mode === 'floating') {
+    const obj = sceneRegistry.stickerObjects.get(sticker.id);
+    if (obj) {
+      obj.getWorldPosition(_proj);
+      rt.worldPos.copy(_proj);
+      rt.smoothClothPos.copy(_proj);
+      rt.initializedPos = true;
+      haveCenter = true;
+    }
+  }
+  if (!haveCenter) return;
+
+  _proj.project(camera);
+  const cx = (_proj.x * 0.5 + 0.5) * rect.width + rect.left;
+  const cy = (-_proj.y * 0.5 + 0.5) * rect.height + rect.top;
+  rt.grabOffsetX = cx - session.startClientX;
+  rt.grabOffsetY = cy - session.startClientY;
 }
 
 /**
