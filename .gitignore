@@ -6,3 +6,4 @@ dist
 *.blend1
 .env
 .env.*
+.artifact-preview/
